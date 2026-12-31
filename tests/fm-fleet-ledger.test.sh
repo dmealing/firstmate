@@ -111,9 +111,10 @@ test_flag_on_records_the_task_lifecycle() {
   jq -e -s 'all(.[]; .v == 1 and (.ts | type) == "number" and (.task | type) == "string")' \
     "$HOME_DIR/state/fleet-ledger.jsonl" >/dev/null \
     || fail "every record must carry v, ts, event, and task: $(cat "$HOME_DIR/state/fleet-ledger.jsonl")"
-  rows=$(ledger_rows '[.event, .task] + (del(.v, .ts, .event, .task) | to_entries | map(.value))')
+  rows=$(ledger_rows 'if .event == "task.session" then [.event, .task, .relaunch, .kind, .project, .harness, .model, (.session_id | test("^[0-9a-f-]{36}$")), .session_account] else [.event, .task] + (del(.v, .ts, .event, .task) | to_entries | map(.value)) end')
   assert_equals "$(cat <<EOF
 ["task.dispatched","$TASK","ship","sample","claude",null]
+["task.session","$TASK",false,"ship","sample","claude",null,true,".claude"]
 ["task.status","$TASK","working",null," setup done"]
 ["task.status","$TASK","needs-decision","pick-one"," choose \"a\"\\\\b or c"]
 ["task.status","$TASK","resolved","pick-one"," [key=pick-one]  chose a"]
@@ -168,6 +169,7 @@ test_flag_on_records_a_pr_registration() {
   rows=$(ledger_rows '[.event, .state, .pr]')
   assert_equals "$(cat <<EOF
 ["task.dispatched",null,null]
+["task.session",null,null]
 ["task.status","done",null]
 ["task.pr_ready",null,"$pr_url"]
 EOF

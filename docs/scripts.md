@@ -17,6 +17,8 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | [`fm-fleet-snapshot.sh`](../bin/fm-fleet-snapshot.sh) | Print structured fleet snapshots and home summaries |
 | `fm-home-summary-refresh.sh` | Atomically publish this home's structured summary ledger                         |
 | `fm-fleet-ledger.sh`     | Append the opt-in fleet activity ledger's records ([contract](fleet-ledger.md))      |
+| `fm-session-id-lib.sh`   | Resolve worker session IDs and safe account folder names across supported harnesses  |
+| `fm-session-record.sh`   | Record and backfill worker session IDs and accounts into task metadata and the opt-in fleet ledger |
 | `fm-fleet-read.sh`       | Print read-only JSON of a task's screen, validation, commits, PR checks, or change digest, or a home's gate runs, change digests, queue order, or estate hold status ([contract](fleet-reads.md)) |
 | `fm-settings.sh`         | List, read, validate, and change one home's documented settings as JSON or TOON ([contract](configuration.md#settings-command-binfm-settingssh)) |
 | `fm-fleet-view.sh`       | Render the fleet snapshot as a human Markdown view                                   |

@@ -12,8 +12,11 @@
 #   bin/fm-brief.sh              appended (in every worker's status command,
 #                                right after its unchanged plain append)
 #   bin/fm-spawn.sh              dispatched (fresh spawns only, never relaunch)
+#   bin/fm-session-record.sh     session (every start, restart, and delayed
+#                                session id discovery)
 #   bin/fm-promote.sh            appended (the design-to-build status line)
-#   bin/fm-watch.sh              capture, once per poll cycle
+#   bin/fm-watch.sh              capture, once per poll cycle (also triggers
+#                                pending session-id backfill when any exist)
 #   bin/fm-pr-check.sh           pr_ready (a PR registered for review, not the
 #                                merge-time re-record from bin/fm-pr-merge.sh)
 #   bin/fm-merge-outcome-lib.sh  merged ... pr (a recorded PR merge)
@@ -27,6 +30,7 @@
 #
 # Usage:
 #   fm-fleet-ledger.sh dispatched <task> <kind> <project> <harness> <model>
+#   fm-fleet-ledger.sh session <task> <spawn_gen> <relaunch:0|1> <kind> <project> <harness> <model> <session_id> <session_account>
 #   fm-fleet-ledger.sh pr_ready <task> <url>
 #   fm-fleet-ledger.sh merged <task> pr <url>
 #   fm-fleet-ledger.sh merged <task> local
@@ -82,7 +86,7 @@ LOCK="$STATE/.fleet-ledger.lock"
 TEXT_MAX_CHARS=2000
 
 usage() {
-  echo "usage: fm-fleet-ledger.sh dispatched <task> <kind> <project> <harness> <model> | pr_ready <task> <url> | merged <task> pr <url> | merged <task> local | cleaned_up <task> | capture | appended <config> <state>/<task>.status | router_verdicts < <lines> | decision_made <task>|- < <json> | fyi_posted <key> <title> <author> | notice_missed <key> <title> <author>" >&2
+  echo "usage: fm-fleet-ledger.sh dispatched <task> <kind> <project> <harness> <model> | session <task> <spawn_gen> <relaunch:0|1> <kind> <project> <harness> <model> <session_id> <session_account> | pr_ready <task> <url> | merged <task> pr <url> | merged <task> local | cleaned_up <task> | capture | appended <config> <state>/<task>.status | router_verdicts < <lines> | decision_made <task>|- < <json> | fyi_posted <key> <title> <author> | notice_missed <key> <title> <author>" >&2
   exit 2
 }
 
@@ -93,6 +97,10 @@ task_ok() {
 cmd=${1:-}
 case "$cmd" in
   dispatched) { [ "$#" -eq 6 ] && task_ok "$2"; } || usage ;;
+  session)
+    { [ "$#" -eq 10 ] && task_ok "$2"; } || usage
+    case "$4" in 0|1) ;; *) usage ;; esac
+    ;;
   pr_ready) { [ "$#" -eq 3 ] && task_ok "$2" && [ -n "$3" ]; } || usage ;;
   merged)
     task_ok "${2:-}" || usage
@@ -207,6 +215,13 @@ capture_task() { # <task>; caller holds the lock
 }
 
 if [ "$cmd" = capture ]; then
+  for _pending in "$STATE"/.*.session-pending; do
+    if [ -f "$_pending" ] && [ ! -L "$_pending" ]; then
+      FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
+        "$SCRIPT_DIR/fm-session-record.sh" backfill >/dev/null 2>&1 || true
+      break
+    fi
+  done
   grown=$(grown_logs) || exit 1
   [ -n "$grown" ] || exit 0
 fi
@@ -242,6 +257,25 @@ case "$cmd" in
     append task.dispatched "$2" \
       '{kind: ($kind | n), project: ($project | n), harness: ($harness | n), model: ($model | n)}' \
       --arg kind "$3" --arg project "$4" --arg harness "$5" --arg model "$6" || rc=1
+    ;;
+  session)
+    session_started=null
+    case "$3" in
+      s[0-9]*)
+        session_started=${3#s}
+        session_started=${session_started%%.*}
+        case "$session_started" in ''|*[!0-9]*) session_started=null ;; esac
+        ;;
+    esac
+    session_relaunch=false
+    [ "$4" != 1 ] || session_relaunch=true
+    session_model=$8
+    [ "$session_model" != default ] || session_model=''
+    append task.session "$2" \
+      '{spawn_gen: ($spawn_gen | n), started: $started, relaunch: $relaunch, kind: ($kind | n), project: ($project | n), harness: ($harness | n), model: ($model | n), session_id: $session_id, session_account: $session_account}' \
+      --arg spawn_gen "$3" --argjson started "$session_started" --argjson relaunch "$session_relaunch" \
+      --arg kind "$5" --arg project "$6" --arg harness "$7" --arg model "$session_model" \
+      --arg session_id "$9" --arg session_account "${10}" || rc=1
     ;;
   pr_ready)
     capture_task "$2" || rc=1

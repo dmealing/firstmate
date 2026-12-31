@@ -713,8 +713,11 @@
 #                  Claude replacement on its recorded conversation: a second
 #                  mate's from its own home's session lock, a Rex worker's from
 #                  the task record's claude_session_id
-#                  (secondmate_claude_resume_id and relaunch_claude_resume_args
+#                  (secondmate_claude_resume_id and relaunch_claude_resume_id
 #                  below own it; empty on every fresh spawn and other harness)
+#     __CLAUDESESSIONID__ optional `--session-id '<uuid>' ` for canonical non-resumed
+#                  Claude launches so session_id= is known before launch (empty
+#                  when resuming or on t3code/raw launches)
 #     __CLAUDEPERMFLAG__ the claude permission flag selected by config/claude-permission-mode
 #     __CLAUDEADDDIRS__ quoted --add-dir flags granting exactly this task's
 #                  Firstmate channel directories (claude_add_dirs_flag below;
@@ -755,9 +758,12 @@
 #                  swallow the launch prompt.
 #     __PIRESUME__ optional relaunch-only `--session <reference>` that keeps a
 #                  Pi replacement on the session the endpoint's runtime already
-#                  reports (relaunch_resume_args below owns it; it supplies its
+#                  reports (relaunch_resume_ref below owns it; it supplies its
 #                  own leading space, and is empty on every fresh spawn and for
 #                  every other harness)
+#     __PISESSIONID__ optional ` --session-id '<uuid>'` for canonical non-resumed
+#                  Pi/pi-signed launches when the resolved executable advertises
+#                  --session-id (empty when resuming or on older/raw launches)
 #     __TURNEND__  absolute path to state/<task-id>.turn-ended (for harnesses whose
 #                  turn-end signal rides the launch command, e.g. codex -c notify=[...])
 #     __PIEXT__    absolute path to state/<task-id>.pi-ext.ts (pi busy-state extension,
@@ -997,6 +1003,8 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 . "$SCRIPT_DIR/fm-plan-checks-lib.sh"
 # shellcheck source=bin/fm-watch-doorbell.sh
 . "$SCRIPT_DIR/fm-watch-doorbell.sh"
+# shellcheck source=bin/fm-session-id-lib.sh
+. "$SCRIPT_DIR/fm-session-id-lib.sh"
 
 resolve_directory_input() {
   local name=$1 path=$2 resolved raw_bytes
@@ -2196,6 +2204,18 @@ GIT_HOOKS_DIR=
 SPAWN_LAUNCH_SENT=0
 SPAWN_ENDPOINT_CLOSED=0
 SPAWN_STAGED_LAUNCH_FILE=
+SPAWN_SESSION_RECORD_DUE=0
+
+spawn_record_session() {
+  local relaunch_flag=
+  [ "$SPAWN_SESSION_RECORD_DUE" = 1 ] || return 0
+  SPAWN_SESSION_RECORD_DUE=0
+  [ "$RELAUNCH" -ne 1 ] || relaunch_flag=--relaunch
+  FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG \
+    FM_SESSION_RECORD_META_LOCK_HELD=$SPAWN_META_LOCK_HELD \
+    FM_SESSION_PRIOR_IDS="${RELAUNCH_PRIOR_SESSION_ID:-}" \
+    "$SCRIPT_DIR/fm-session-record.sh" on-spawn "$ID" ${relaunch_flag:+"$relaunch_flag"} || true
+}
 
 spawn_fresh_commit_rollback() {
   if fm_backlog_atomic_transition rollback "$STATE/$ID.meta" \
@@ -2239,6 +2259,7 @@ spawn_orca_reclaim_launch_file() {
 
 spawn_abort_cleanup() {
   local status=$?
+  spawn_record_session
   if [ "$RELAUNCH_REPLACEMENT_PENDING" = 1 ] &&
     [ "$SPAWN_META_PUBLISH_STARTED" = 1 ] &&
     [ -n "$SPAWN_META_TMP" ] &&
@@ -3032,6 +3053,7 @@ if [ "$RELAUNCH" -eq 1 ]; then
   esac
   RELAUNCH_PRIOR_HARNESS=$(fm_meta_get "$RELAUNCH_META" harness)
   RELAUNCH_PRIOR_CLAUDE_SESSION=$(fm_meta_get "$RELAUNCH_META" claude_session_id)
+  RELAUNCH_PRIOR_SESSION_ID=$(fm_meta_get "$RELAUNCH_META" session_id)
   KIND=$(fm_meta_get "$RELAUNCH_META" kind)
   [ -n "$KIND" ] || KIND=ship
   resolve_claude_compact_window "$KIND" || exit 1
@@ -3202,24 +3224,11 @@ resolve_pi_executable() {
   esac
 }
 
-# Pi's CLI surface is version-dependent, so probe the resolved executable's help
-# before composing the optional regular-TUI flag. An absent or inconclusive probe
-# omits the flag so older Pi versions can still spawn.
-pi_supports_tui_mode() {
-  local executable=$1 help
-  help=$("$executable" --help 2>&1) || return 1
-  printf '%s\n' "$help" | grep -Eq -- '(^|[[:space:]])--tui-mode([[:space:]=]|$)'
-}
-
-# Same help-probe shape as pi_supports_tui_mode for the session-scoped project
-# trust flag. A seeded secondmate home carries tracked .pi/extensions that gate
-# Pi behind "Trust project folder?" on first launch; --approve trusts that
-# launch cwd for the run without rewriting ~/.pi/agent/trust.json.
-pi_supports_approve() {
-  local executable=$1 help
-  help=$("$executable" --help 2>&1) || return 1
-  # Pi prints "--approve, -a"; allow comma (and any non-token char) after the name.
-  printf '%s\n' "$help" | grep -Eq -- '(^|[[:space:]])--approve([^[:alnum:]_-]|$)'
+# Pi's CLI surface is version-dependent, so probe the resolved executable's
+# cached --help text once before composing optional flags. An absent or
+# inconclusive probe omits the flag so older Pi versions can still spawn.
+pi_help_has_flag() {  # <help-text> <regex>
+  printf '%s\n' "$1" | grep -Eq -- "$2"
 }
 
 # omp pre-launch model validation. `omp models --json` (omp 18.1.11) prints
@@ -3445,7 +3454,7 @@ launch_template() {
     # record-backed doorbell: the full envelope is published into the receiving
     # home's state/operational-inbox before launch and only a printable doorbell
     # naming it is passed. A record that cannot be published stops the spawn.
-    printf '%s' '__MODELFLAG____EFFORTFLAG____BRIEFDOORBELL__'
+    printf '%s' '__MODELFLAG____EFFORTFLAG____CLAUDESESSIONID____BRIEFDOORBELL__'
     ;;
   # --disable hooks (equivalent to -c features.hooks=false) requests that codex
   # turn its whole lifecycle-hook layer off for CREWMATE and SCOUT launches only.
@@ -3490,9 +3499,9 @@ launch_template() {
       # The two primary extensions supervise the mate's own home. __PIEXT__ is
       # the parent-home busy contract, loaded from outside the home so Pi's
       # project-trust gate does not fire on it.
-      printf '%s' ' __MODELFLAG____EFFORTFLAG__-e __PITURNEND__ -e __PIWATCH__ -e __PIEXT__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
+      printf '%s' ' __MODELFLAG____EFFORTFLAG__-e __PITURNEND__ -e __PIWATCH__ -e __PIEXT____PISESSIONID__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     else
-      printf '%s' ' __MODELFLAG____EFFORTFLAG__-e __PIEXT__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
+      printf '%s' ' __MODELFLAG____EFFORTFLAG__-e __PIEXT____PISESSIONID__ "$(__OPINPUT__ encode launch-brief < __BRIEF__)"'
     fi
     ;;
   # omp (Oh My Pi), a Pi fork. Same one-positional-brief, --model, --thinking,
@@ -3944,8 +3953,9 @@ pi | pi-signed)
     echo "error: $HARNESS executable not found on PATH; install it or select a different verified harness" >&2
     exit 1
   }
+  PI_HELP=$("$PI_BIN" --help 2>&1) || PI_HELP=
   PI_TUI_MODE=
-  if pi_supports_tui_mode "$PI_BIN"; then
+  if pi_help_has_flag "$PI_HELP" '(^|[[:space:]])--tui-mode([[:space:]=]|$)'; then
     PI_TUI_MODE=' --tui-mode regular'
   fi
   LAUNCH=${LAUNCH//__PITUIMODE__/$PI_TUI_MODE}
@@ -3954,10 +3964,14 @@ pi | pi-signed)
   # the pane). Session-only --approve; never expand to a parent path or
   # rewrite the operator trust store.
   PI_APPROVE=
-  if [ "$KIND" = secondmate ] && pi_supports_approve "$PI_BIN"; then
+  if [ "$KIND" = secondmate ] && pi_help_has_flag "$PI_HELP" '(^|[[:space:]])--approve([^[:alnum:]_-]|$)'; then
     PI_APPROVE=' --approve'
   fi
   LAUNCH=${LAUNCH//__PIAPPROVE__/$PI_APPROVE}
+  PI_SUPPORTS_SESSION_ID=0
+  if pi_help_has_flag "$PI_HELP" '(^|[[:space:]])--session-id([^[:alnum:]_-]|$)'; then
+    PI_SUPPORTS_SESSION_ID=1
+  fi
   PI_EXCLUDE=
   [ -z "$EXCLUDE_TOOLS" ] || PI_EXCLUDE=" --exclude-tools $(shell_quote "$EXCLUDE_TOOLS")"
   LAUNCH=${LAUNCH//__PIEXCLUDE__/$PI_EXCLUDE}
@@ -4279,7 +4293,7 @@ muse_credential_present() {
 # agent, a stale one, a malformed reference - degrades to that same
 # fresh-session launch rather than refusing, because nothing here is a safety
 # property; it preserves a display and supervision signal.
-relaunch_resume_args() {  # <harness> <backend> <target>
+relaunch_resume_ref() {  # <harness> <backend> <target> -> "<flag>\t<ref>"
   local harness=${1-} backend=${2-} target=${3-} identity agent ref flag
   [ "$backend" = herdr ] || return 0
   [ -n "$target" ] || return 0
@@ -4289,7 +4303,7 @@ relaunch_resume_args() {  # <harness> <backend> <target>
   ref=${identity#*$'\t'}
   flag=$(fm_control_relaunch_resume_flag "$harness" "$agent") || return 0
   [ -n "$flag" ] && [ -n "$ref" ] || return 0
-  printf -- ' %s %s' "$flag" "$(shell_quote "$ref")"
+  printf '%s\t%s' "$flag" "$ref"
 }
 
 # rex_claude_resume_enabled: whether this home opted in to Claude session resume
@@ -4314,12 +4328,12 @@ claude_config_root() {
 # relaunched on Rex, so the replacement keeps its conversation across a Rex
 # Server stop (bin/fm-control-lib.sh's fm_control_claude_resumable_session owns
 # the rule). Anything else prints nothing and keeps the fresh-session relaunch.
-relaunch_claude_resume_args() {  # <harness> <backend> <prior-harness> <prior-session-id>
+relaunch_claude_resume_id() {  # <harness> <backend> <prior-harness> <prior-session-id>
   local harness=${1-} backend=${2-} prior=${3-} id
   [ "$harness" = claude ] && [ "$backend" = rex ] || return 0
   rex_claude_resume_enabled || return 0
   id=$(fm_control_claude_resumable_session "$(claude_config_root)" "$prior" "${4-}") || return 0
-  printf -- '--resume %s ' "$(shell_quote "$id")"
+  printf '%s' "$id"
 }
 
 # secondmate_claude_resume_id: the conversation a relaunched Claude second mate
@@ -8395,6 +8409,11 @@ SPAWN_PRIOR_GEN=
 if [ -n "$SPAWN_PRIOR_META" ]; then
   SPAWN_PRIOR_GEN=$(fm_meta_get "$SPAWN_PRIOR_META" spawn_gen)
 fi
+if [ -n "$SPAWN_PRIOR_META" ] && [ -f "$STATE/.$ID.session-pending" ]; then
+  FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG FM_SESSION_RECORD_META_LOCK_HELD=1 \
+    "$SCRIPT_DIR/fm-session-record.sh" backfill --final "$ID" >/dev/null 2>&1 || true
+  RELAUNCH_PRIOR_SESSION_ID=$(fm_meta_get "$SPAWN_PRIOR_META" session_id)
+fi
 if [ "$RELAUNCH" -eq 1 ]; then
   SPAWN_META_TMP="$STATE/.$ID.meta.relaunch.${BASHPID:-$$}"
 else
@@ -8408,12 +8427,72 @@ TMUX_SOCKET=
 preserve_relaunch_meta() {
   awk -F= '
     BEGIN {
-      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend tmux_socket herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id launch_env", keys, " ")
+      split("window endpoint_task_id worktree project harness hermes_profile hermes_home kind mode yolo branch tasktmp base_branch upstream_consent closes forge backup_remote backup_prefix model effort opencode_version abacusai_version account account_provider omp_profile busy_gen spawn_gen approval_mode traceparent backend tmux_socket herdr_session herdr_workspace_id herdr_tab_id herdr_pane_id zellij_session zellij_tab_id zellij_pane_id orca_worktree_id terminal cmux_workspace_id cmux_surface_id paseo_terminal_id paseo_workspace_id rex_server rex_session_id rex_window_id rex_block_id t3_thread_id t3_project_id tern_session_id tern_tab_id tern_block_id hc_session hc_terminal home projects control_relaunch_tx polytoken_session polytoken_port polytoken_credential claude_session_id session_id session_account launch_env", keys, " ")
       for (i in keys) owned[keys[i]] = 1
     }
     !($1 in owned)
   ' "$RELAUNCH_META"
 }
+# Resolve session identity and account before publishing the task record.
+# Tools that accept --session-id (Claude Code, Pi) receive a fresh UUID at
+# start unless this launch resumes an existing session.
+RESUME_ARGS=
+PI_RESUME_REF=
+if [ "$RELAUNCH" -eq 1 ]; then
+  PI_RESUME_PAIR=$(relaunch_resume_ref "$HARNESS" "$BACKEND" "$T") || PI_RESUME_PAIR=
+  if [ -n "$PI_RESUME_PAIR" ]; then
+    PI_RESUME_REF=${PI_RESUME_PAIR#*$'\t'}
+    RESUME_ARGS=" ${PI_RESUME_PAIR%%$'\t'*} $(shell_quote "$PI_RESUME_REF")"
+  fi
+fi
+CLAUDE_RESUME_ARGS=
+SECONDMATE_RESUME_ID=
+REX_CLAUDE_RESUME_ID=
+if [ "$RELAUNCH" -eq 1 ] && [ "$KIND" = secondmate ]; then
+  if [ "$HARNESS" = claude ]; then
+    SECONDMATE_RESUME_ID=$(secondmate_claude_resume_id "$ID" "$WT" "$RELAUNCH_PRIOR_HARNESS") || SECONDMATE_RESUME_ID=
+  fi
+  if [ -n "$SECONDMATE_RESUME_ID" ]; then
+    CLAUDE_RESUME_ARGS="--resume $(shell_quote "$SECONDMATE_RESUME_ID") "
+  fi
+elif [ "$RELAUNCH" -eq 1 ]; then
+  REX_CLAUDE_RESUME_ID=$(relaunch_claude_resume_id "$HARNESS" "$BACKEND" "$RELAUNCH_PRIOR_HARNESS" "$RELAUNCH_PRIOR_CLAUDE_SESSION") || REX_CLAUDE_RESUME_ID=
+  [ -z "$REX_CLAUDE_RESUME_ID" ] || CLAUDE_RESUME_ARGS="--resume $(shell_quote "$REX_CLAUDE_RESUME_ID") "
+fi
+SESSION_ACCOUNT=$(fm_session_account_resolve "$HARNESS" "${WORKER_ACCOUNT_DECLARED:-}" "${WORKER_ACCOUNT_ROOT:-}" "$BACKEND" "${HERMES_PROFILE_HOME:-}" "${OMP_PROFILE_PIN:-}" "${LAUNCH_ENV_PAIRS[@]+"${LAUNCH_ENV_PAIRS[@]}"}") || SESSION_ACCOUNT="$FM_SESSION_UNKNOWN"
+if [ "$RAW_LAUNCH" = 1 ]; then
+  case "$HARNESS:$RAW_COMMAND" in
+    claude:*CLAUDE_CONFIG_DIR* | codex:*CODEX_HOME* | pi:*PI_CODING_AGENT_DIR* | pi-signed:*PI_CODING_AGENT_DIR* | \
+      gemini:*GEMINI_CLI_HOME* | grok:*GROK_HOME* | opencode:*XDG_CONFIG_HOME* | hermes:*HERMES_HOME*)
+      SESSION_ACCOUNT=$FM_SESSION_UNKNOWN
+      ;;
+  esac
+fi
+SESSION_ID=$FM_SESSION_UNKNOWN
+CLAUDE_SESSION_ID_ARGS=
+PI_SESSION_ID_ARGS=
+if [ "$BACKEND" != t3code ] && [ "$RAW_LAUNCH" = 0 ]; then
+  case "$HARNESS" in
+    claude)
+      if [ -n "$SECONDMATE_RESUME_ID" ]; then
+        SESSION_ID=$SECONDMATE_RESUME_ID
+      elif [ -n "$REX_CLAUDE_RESUME_ID" ]; then
+        SESSION_ID=$REX_CLAUDE_RESUME_ID
+      elif SESSION_ID_CAND=$(fm_session_uuid); then
+        SESSION_ID=$SESSION_ID_CAND
+        CLAUDE_SESSION_ID_ARGS="--session-id $(shell_quote "$SESSION_ID") "
+      fi
+      ;;
+    pi | pi-signed)
+      if [ -n "$PI_RESUME_REF" ]; then
+        SESSION_ID=$(fm_session_extract_pi_ref "$PI_RESUME_REF") || SESSION_ID=$FM_SESSION_UNKNOWN
+      elif [ "${PI_SUPPORTS_SESSION_ID:-0}" = 1 ] && SESSION_ID_CAND=$(fm_session_uuid); then
+        SESSION_ID=$SESSION_ID_CAND
+        PI_SESSION_ID_ARGS=" --session-id $(shell_quote "$SESSION_ID")"
+      fi
+      ;;
+  esac
+fi
 {
   echo "window=$META_WINDOW"
   echo "endpoint_task_id=$ID"
@@ -8453,6 +8532,8 @@ preserve_relaunch_meta() {
   # task record stays byte-identical.
   [ -z "$WORKER_ACCOUNT" ] || echo "account=$WORKER_ACCOUNT_DECLARED"
   [ -z "$WORKER_ACCOUNT_PROVIDER" ] || echo "account_provider=$WORKER_ACCOUNT_PROVIDER"
+  echo "session_id=${SESSION_ID:-$FM_SESSION_UNKNOWN}"
+  echo "session_account=${SESSION_ACCOUNT:-$FM_SESSION_UNKNOWN}"
   # The per-secondmate omp profile pin, only when one applies, so every other
   # task record stays byte-identical.
   [ -z "$OMP_PROFILE_PIN" ] || echo "omp_profile=$OMP_PROFILE_PIN"
@@ -8644,30 +8725,17 @@ MODELFLAG=$(model_flag_for_harness "$HARNESS" "$MODEL" "$OPENCODE_MAJOR")
 EFFORTFLAG=$(effort_flag_for_harness "$HARNESS" "$EFFORT" "$MODEL" "$OPENCODE_MAJOR") || exit 1
 LAUNCH=${LAUNCH//__MODELFLAG__/$MODELFLAG}
 LAUNCH=${LAUNCH//__EFFORTFLAG__/$EFFORTFLAG}
-# Relaunch session continuity. Computed here, where the adopted endpoint (T) is
-# known, and substituted only into the Pi-family template's `__PIRESUME__`
-# placeholder; an empty value leaves every other launch byte-identical.
-RESUME_ARGS=
-if [ "$RELAUNCH" -eq 1 ]; then
-  RESUME_ARGS=$(relaunch_resume_args "$HARNESS" "$BACKEND" "$T") || RESUME_ARGS=
-fi
+# Relaunch session continuity and launch-time --session-id flags (computed
+# before task-record publication above).
 LAUNCH=${LAUNCH//__PIRESUME__/$RESUME_ARGS}
-CLAUDE_RESUME_ARGS=
-SECONDMATE_RESUME_ID=
-if [ "$RELAUNCH" -eq 1 ] && [ "$KIND" = secondmate ]; then
-  if [ "$HARNESS" = claude ]; then
-    SECONDMATE_RESUME_ID=$(secondmate_claude_resume_id "$ID" "$WT" "$RELAUNCH_PRIOR_HARNESS") || SECONDMATE_RESUME_ID=
-  fi
-  if [ -n "$SECONDMATE_RESUME_ID" ]; then
-    CLAUDE_RESUME_ARGS="--resume $(shell_quote "$SECONDMATE_RESUME_ID") "
-    # Claude otherwise stops a conversation that another account started at a
-    # "This session belongs to another account" dialog whose default is exit.
-    LAUNCH="CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 $LAUNCH"
-  fi
-elif [ "$RELAUNCH" -eq 1 ]; then
-  CLAUDE_RESUME_ARGS=$(relaunch_claude_resume_args "$HARNESS" "$BACKEND" "$RELAUNCH_PRIOR_HARNESS" "$RELAUNCH_PRIOR_CLAUDE_SESSION") || CLAUDE_RESUME_ARGS=
+LAUNCH=${LAUNCH//__PISESSIONID__/$PI_SESSION_ID_ARGS}
+if [ -n "$SECONDMATE_RESUME_ID" ]; then
+  # Claude otherwise stops a conversation that another account started at a
+  # "This session belongs to another account" dialog whose default is exit.
+  LAUNCH="CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1 $LAUNCH"
 fi
 LAUNCH=${LAUNCH//__CLAUDERESUME__/$CLAUDE_RESUME_ARGS}
+LAUNCH=${LAUNCH//__CLAUDESESSIONID__/$CLAUDE_SESSION_ID_ARGS}
 LAUNCH=${LAUNCH//__CLAUDEPERMFLAG__/$CLAUDE_PERM_FLAG}
 # One --disallowedTools flag carries both config/crew-exclude-tools and the
 # lean worker profile's list, so no list depends on how Claude Code combines
@@ -9359,6 +9427,7 @@ else
     trap - HUP INT TERM
   fi
 fi
+SPAWN_SESSION_RECORD_DUE=1
 if [ "$HARNESS" = hermes ] && [ "$RAW_LAUNCH" -eq 0 ]; then
   HERMES_READY=0
   HERMES_DECLINED=0
@@ -9526,6 +9595,7 @@ else
 fi
 if [ "$SPAWN_BACKLOG_COMMIT_STATUS" -ne 0 ]; then
   if [ "$RELAUNCH" -eq 0 ]; then
+    spawn_record_session
     if spawn_fresh_commit_rollback; then
       echo "error: task $ID's backlog item could not be moved to In flight ($FM_BACKLOG_TRANSITION_ERROR); its record was removed so no worker is left that the backlog does not own - close out endpoint $T and local copy $WT by hand, then re-run the spawn" >&2
     else
@@ -9577,6 +9647,9 @@ SPAWN_ACCOUNT=
 [ -z "$OMP_PROFILE_PIN" ] || SPAWN_ACCOUNT="$SPAWN_ACCOUNT omp_profile=$OMP_PROFILE_PIN"
 # Opt-in fleet activity ledger (docs/fleet-ledger.md); off costs one file test.
 [ ! -e "$CONFIG/fleet-ledger" ] || [ "$RELAUNCH" -eq 1 ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-fleet-ledger.sh" dispatched "$ID" "$KIND" "${PROJ_ABS##*/}" "$HARNESS" "$MODEL" || true
+# Record the session id and account in the task record (backfill marker when
+# delayed) and opt-in fleet ledger (every start and restart). Never fails spawn.
+spawn_record_session
 # Opt-in Herdr project groups (docs/herdr-backend.md "Project groups") tag the
 # new endpoint now rather than at the next watcher poll; off costs one file test.
 [ ! -e "$CONFIG/herdr-project-groups" ] || [ "$BACKEND" != herdr ] || FM_HOME=$FM_HOME FM_STATE_OVERRIDE=$STATE FM_CONFIG_OVERRIDE=$CONFIG "$SCRIPT_DIR/fm-herdr-groups.sh" sync "$ID" || true

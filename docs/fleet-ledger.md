@@ -8,7 +8,8 @@ For what a task looks like right now - its screen, validation, commits, and PR c
 
 Create the presence flag `config/fleet-ledger` in a firstmate home to turn the ledger on, and delete it to turn the ledger off.
 The flag is local, gitignored, per home, and not inherited by second mate homes, so each home that should publish a ledger needs its own flag.
-While the flag is absent, each producer performs one file-existence test and nothing else: no process starts and nothing is written.
+While the flag is absent, each producer performs one file-existence test and writes nothing to the ledger.
+The session-id lookup that fills a task's `session_id=` and `session_account=` in its task record is not gated by this flag, but its `task.session` line is written only while the flag is present, so no lasting copy of the id is kept when the ledger is off.
 
 ## The file
 
@@ -31,6 +32,7 @@ Readers must ignore members and events they do not recognize, so later versions 
 | Event              | Extra members                                  | Written when |
 | ------------------ | ---------------------------------------------- | ------------ |
 | `task.dispatched`  | `kind`, `project`, `harness`, `model`          | A new worker or second mate is launched. A relaunch of an existing task is not recorded. |
+| `task.session`     | `spawn_gen`, `started`, `relaunch`, `kind`, `project`, `harness`, `model`, `session_id`, `session_account` | A worker or local second mate starts or restarts, and again when a delayed session id is resolved afterwards. |
 | `task.status`      | `state`, `key`, `text`                         | A complete, nonblank line in the task's status log is captured. |
 | `task.pr_ready`    | `pr`                                           | Firstmate records the task's PR as ready for review. |
 | `task.merged`      | `via` (`"pr"` or `"local"`), plus `pr` when `via` is `"pr"` | The task's PR merge is recorded, or its local-only branch landed. |
@@ -41,6 +43,9 @@ Readers must ignore members and events they do not recognize, so later versions 
 | `notice.missed`    | `key`, `title`, `author`                       | The captain marked a posted FYI notice as needing an answer (`action: "needs-answer"`). |
 
 `task.dispatched` members: `kind` is `ship`, `scout`, or `secondmate`; `project` is the project directory name, or `null` for a remote second mate; `harness` names the agent tool; `model` is the requested model, or `null` for the tool's default.
+
+`task.session` members: `spawn_gen` is the task record's start incarnation token; `started` is the start epoch in seconds parsed from `spawn_gen`, or `null` when unavailable; `relaunch` is `false` for a fresh start and `true` for a restart (each restart appends a new line while earlier lines stay); `kind`, `project`, `harness`, and `model` match `task.dispatched`; `session_id` is the tool's own session or conversation id (assigned at launch with `--session-id` for Claude and Pi when supported, resolved from the tool's session files by process and working folder for `agy` and fallback launches, or `"not known"` when the tool gives none or before delayed resolution completes); `session_account` is the safe account folder name (never an email address, key, or absolute home path), or `"not known"`.
+When a delayed lookup resolves `session_id` after launch, a second `task.session` record is appended carrying the same `spawn_gen` and the resolved `session_id`.
 
 `task.pr_ready` members: `pr` is the PR's full URL.
 It is written each time firstmate records a PR for the task, so registering a replacement PR, or the same PR again, writes another record; recording the PR again as part of merging it writes none.
@@ -73,6 +78,7 @@ Example:
 
 ```json
 {"v":1,"ts":1790132857,"event":"task.dispatched","task":"fix-login","kind":"ship","project":"webapp","harness":"claude","model":null}
+{"v":1,"ts":1790132857,"event":"task.session","task":"fix-login","spawn_gen":"s1790132857.42.100","started":1790132857,"relaunch":false,"kind":"ship","project":"webapp","harness":"claude","model":null,"session_id":"550e8400-e29b-41d4-a716-446655440000","session_account":".claude"}
 {"v":1,"ts":1790132870,"event":"task.status","task":"fix-login","state":"working","key":null,"text":" bug reproduced"}
 {"v":1,"ts":1790133400,"event":"task.status","task":"fix-login","state":"done","key":null,"text":" PR https://github.com/acme/webapp/pull/7 checks green"}
 {"v":1,"ts":1790133410,"event":"task.pr_ready","task":"fix-login","pr":"https://github.com/acme/webapp/pull/7"}
@@ -103,8 +109,7 @@ Example:
 
 These are possible follow-ups, deliberately left out of this version:
 
-- session start, away-mode, and quiet-mode events;
-- relaunch events;
+- primary-session start, away-mode, and quiet-mode events;
 - whether a worker is currently working or idle, and when a turn ends; see the [runtime backend event sources](architecture.md#runtime-session-backends) for native activity observations;
 - sequence numbers and gap detection;
 - rotation and continuity across rotated files;
