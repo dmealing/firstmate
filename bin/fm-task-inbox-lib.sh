@@ -607,8 +607,9 @@ fm_task_inbox_agy_parked() {  # <meta>
   return 1
 }
 
-# Whether the composer holds the doorbell described by <line>, once or repeated:
-# agy gives back every doorbell queued behind one turn together.
+# Whether the composer holds the doorbell described by <line> and nothing else.
+# With FM_TASK_INBOX_COMPOSER_REPEATS=1 the same line several times over counts
+# too: agy gives back every doorbell queued behind one turn together.
 fm_task_inbox_composer_holds() (  # <backend> <target> <line> [expected-label]
   local cap held want input head identity
   local blank_row=$'[^[:space:]][[:space:]]*\n[[:space:]]*\n[[:space:]]*[^[:space:]]'
@@ -618,7 +619,9 @@ fm_task_inbox_composer_holds() (  # <backend> <target> <line> [expected-label]
   [ -n "$held" ] || return 1
   held=$(printf '%s' "$held" | tr -d '[:space:]')
   want=$(printf '%s' "$3" | tr -d '[:space:]')
-  [ -n "$want" ] && [ -n "${held//"$want"/}" ] || return 0
+  [ -n "$want" ] || return 1
+  [ "$held" != "$want" ] || return 0
+  [ "${FM_TASK_INBOX_COMPOSER_REPEATS:-0}" != 1 ] || [ -n "${held//"$want"/}" ] || return 0
   [ "$1" = herdr ] || return 1
   input=$(fm_composer_selected_claude_input "$cap") || return 1
   fm_composer_normalize_spaces_var input

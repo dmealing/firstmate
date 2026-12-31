@@ -817,7 +817,8 @@ inbox_agy_queued_check() {  # <window> <task>
     "${FM_CONTROL_BIN:-$SCRIPT_DIR/fm-control.sh}" "$task" interrupt >/dev/null 2>&1; then
     why="its interrupt failed"
   else
-    until FM_COMPOSER_HARNESS=agy fm_task_inbox_composer_holds "$backend" "$w" "$line" "$label"; do
+    until FM_COMPOSER_HARNESS=agy FM_TASK_INBOX_COMPOSER_REPEATS=1 \
+      fm_task_inbox_composer_holds "$backend" "$w" "$line" "$label"; do
       tries=$((tries + 1))
       if [ "$tries" -ge 10 ]; then
         why="the interrupt did not put firstmate's doorbell back in the composer, so Enter was not pressed"
