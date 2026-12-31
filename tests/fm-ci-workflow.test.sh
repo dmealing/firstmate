@@ -785,8 +785,64 @@ RUBY
   pass "CI keeps the 15-minute packing layout, 40-minute caps, lint cache, and warning-only budget check"
 }
 
+# Pi comes with every package it needs at the committed versions, so a release on
+# npm cannot change or break a run of the same commit.
+test_every_pi_install_uses_the_committed_versions() {
+  ruby -ryaml - "$ROOT"/.github/workflows/*.yml <<'RUBY' || fail "Pi installs in CI"
+installs = []
+ARGV.each do |file|
+  YAML.load_file(file).fetch("jobs").each do |name, job|
+    Array(job["steps"]).each do |step|
+      run = step["run"].to_s
+      raise "#{file} #{name}: install Pi with bin/fm-install-pi.sh" if run.match?(/npm\s+(install|i|add)\b.*pi-coding-agent/)
+      installs << name if run.include?("bin/fm-install-pi.sh")
+    end
+  end
+end
+want = %w[tests-portable-parallel-1 tests-portable-parallel-2 tests-portable-serial]
+raise "Pi is installed in #{installs.sort}, not in #{want}" unless installs.sort == want
+RUBY
+  pass "every CI job that needs Pi installs the committed versions"
+}
+
+# The installer over a stand-in npm: it hands npm the committed lock, says which
+# version it put in place, and leaves nothing behind when npm fails.
+test_pi_installer_installs_the_lock_or_nothing() {
+  local dir out version
+  dir=$(fm_test_tmproot fm-install-pi)
+  mkdir -p "$dir/bin" "$dir/prefix/bin"
+  version=$(jq -r '.packages["node_modules/@earendil-works/pi-coding-agent"].version' "$ROOT/.github/pi/package-lock.json")
+  cat > "$dir/bin/npm" <<SH
+#!/usr/bin/env bash
+case " \$* " in
+  *" root "*) echo "$dir/prefix/lib/node_modules"; exit 0 ;;
+  *" prefix "*) echo "$dir/prefix"; exit 0 ;;
+esac
+while [ \$# -gt 0 ]; do [ "\$1" = --prefix ] && cd "\$2"; shift; done
+cmp -s package-lock.json "$ROOT/.github/pi/package-lock.json" || { echo "not the committed lock" >&2; exit 3; }
+[ ! -e "$dir/npm-fails" ] || { echo "npm error code ETARGET" >&2; exit 1; }
+p=node_modules/@earendil-works/pi-coding-agent
+mkdir -p "\$p/dist"
+jq -n --arg v "$version" '{name: "@earendil-works/pi-coding-agent", version: \$v, bin: {pi: "dist/cli.js"}}' > "\$p/package.json"
+printf '#!/bin/sh\necho %s\n' "$version" > "\$p/dist/cli.js"
+chmod +x "\$p/dist/cli.js"
+SH
+  chmod +x "$dir/bin/npm"
+  : > "$dir/npm-fails"
+  ! PATH="$dir/bin:$PATH" "$ROOT/bin/fm-install-pi.sh" >/dev/null 2>&1 || fail "a failed npm install reported success"
+  [ ! -e "$dir/prefix/bin/pi" ] || fail "a failed install left a pi command"
+  rm -f "$dir/npm-fails"
+  out=$(PATH="$dir/bin:$PATH" "$ROOT/bin/fm-install-pi.sh" 2>&1) || fail "the install failed: $out"
+  assert_contains "$out" "installed @earendil-works/pi-coding-agent@$version" "the log does not name the installed version: $out"
+  assert_equals "$version" "$("$dir/prefix/bin/pi" --version)" "the pi command is not the installed one"
+  PATH="$dir/bin:$PATH" "$ROOT/bin/fm-install-pi.sh" >/dev/null 2>&1 || fail "installing over an earlier copy failed"
+  pass "the Pi installer installs the committed lock, names the version, and leaves nothing after a failure"
+}
+
 test_ci_matrices_match_executable_partitions
 test_ci_keeps_the_timecap_safeguards
+test_every_pi_install_uses_the_committed_versions
+test_pi_installer_installs_the_lock_or_nothing
 test_pr_pushes_supersede_within_one_pr
 test_separate_prs_do_not_cancel_each_other
 test_main_pushes_keep_only_the_newest_run
