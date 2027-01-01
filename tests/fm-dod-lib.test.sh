@@ -36,6 +36,10 @@ test_pause_read_as_done_keeps_the_named_head_check() {
   assert_equals "done: PR $pr" "$line" "the ready pause was not read as done"
   accept_done ship no-mistakes "$wt" "$repo" "$line" "$state" paused "$state/paused.meta" >/dev/null || rc=$?
   [ "$rc" -eq 1 ] || fail "unpushed commits were accepted as done through a pause (exit $rc)"
+  printf 'working: follow-ups\n' >> "$state/paused.status"
+  rc=0
+  accept_done ship no-mistakes "$wt" "$repo" "$line" "$state" paused "$state/paused.meta" >/dev/null || rc=$?
+  [ "$rc" -eq 1 ] || fail "a later status line let a pause-derived done skip the named-head check (exit $rc)"
 
   # A worker-written `done: PR <url>` (without `checks green`) stays ungated in
   # no-mistakes and empty mode, matching main; only a raw pause read as done

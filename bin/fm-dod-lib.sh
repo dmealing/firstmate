@@ -55,7 +55,7 @@
 # mode the pre-validation `done: {summary}` is the pipeline handoff and is
 # not gated; only the later CI-ready `done: PR <url> checks green` is, or on a
 # Gerrit project the later `done: PR <change url> published for review`, or a
-# raw pause read as done (a worker-written `done: PR <url>` stays ungated). The
+# raw pause read as done (a `done: PR <url>` the crew wrote last stays ungated). The
 # named head is the worker copy's HEAD, except that a done naming the task's
 # recorded pr= passes when the forge holds that head: a forge-reported
 # pr_head= in no-mistakes mode, or a recorded merge
@@ -1097,10 +1097,11 @@ fm_dod_accept_external_review_done() {  # <worktree> <project> <line> <meta>
 
 # 0 when this ship done: is one the named-head gate must accept or refuse.
 # no-mistakes pre-validation done: is the pipeline handoff and is not gated,
-# except when <status-file>'s raw last crew line was a pause read as done.
+# except a `PR <url>` note that is not the line <status-file> holds as written
+# by the crew last, such as a pause read as done.
 # Empty mode is treated as no-mistakes, the unregistered-project default.
 fm_dod_should_gate_ship_done() {  # <kind> <mode> <line> [<status-file>]
-  local note raw norm=''
+  local note
   [ "$1" = ship ] || return 1
   [ "$(status_line_verb "$3")" = "done" ] || return 1
   note=$(status_line_note "$3")
@@ -1110,8 +1111,8 @@ fm_dod_should_gate_ship_done() {  # <kind> <mode> <line> [<status-file>]
       if fm_dod_note_reports_ci_ready "$note" || fm_dod_note_reports_published_change "$note"; then
         return 0
       fi
-      [ -n "${4:-}" ] && raw=$(last_crew_status_line "$4" raw) && status_is_paused "$raw" \
-        && status_ready_pr_done_line "$4" "$raw" norm && [ "$norm" = "$3" ] ;;
+      fm_dod_ready_note_url "$note" >/dev/null && [ -f "${4:-}" ] \
+        && [ "$(last_crew_status_line "$4" raw)" != "$3" ] ;;
     *) return 1 ;;
   esac
 }

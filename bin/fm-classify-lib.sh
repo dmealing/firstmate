@@ -495,7 +495,8 @@ _fm_status_after_pr_merge() {  # <state-dir> <task> <url> <status-file> <line>
         ;;
     esac
   fi
-  [ "$__fm_am_f" -nt "$__fm_am_marker" ]
+  [ "$(awk 'NF { l = $0 } END { print l }' "$__fm_am_f" 2>/dev/null)" = "$__fm_am_line" ] \
+    && [ "$__fm_am_f" -nt "$__fm_am_marker" ]
 }
 
 # 0 when the task owning <status-file> has <url> locally recorded as a ready pull

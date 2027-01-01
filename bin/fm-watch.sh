@@ -3155,13 +3155,13 @@ ask_unnamed_wait() {  # <task> <declared-wait-line> [<window>]
   kind=$(fm_meta_get "$meta" kind)
   case "$kind" in ship|scout) ;; *) return 0 ;; esac
   [ -z "$(fm_meta_get "$meta" remote_host)" ] || return 0
-  if [ -n "$win" ] && [ "$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null || true)" = dead ]; then
-    return 0
-  fi
   before=$(awk -v verb="$verb" \
     'NF && $1 != verb && $1 != verb ":" { n = NR } END { print n + 0 }' "$STATE/$task.status") || return 0
   dir=$(fm_task_inbox_dir "$STATE" "$task")
   [ "$(cat "$dir/.wait-asked" 2>/dev/null)" != "$before" ] || return 0
+  if [ -n "$win" ] && [ "$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null || true)" = dead ]; then
+    return 0
+  fi
   if FM_PLAN_HOME_LABEL_TIMEOUT=5 fm_plan_home_label "$FM_HOME" "$DATA" >/dev/null; then
     work="work-axi wait $task --on <its key> --until accepted|merged|live"
     check="work-axi wait $task --for \"<short name of the check>\""
