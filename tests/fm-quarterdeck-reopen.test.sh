@@ -587,7 +587,7 @@ test_reopen_comment_restores_a_task_a_comment_closed() {
   words="$home/words"
   printf 'It keeps staying in my main window.\nResolution recorded by fm-captain-hold.\n' > "$words"
   FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold chore --title "Chore" --reason "captain must do the chore" \
-    --repo sample --needs action --until 2099-02-03 >/dev/null || fail "hold failed"
+    --repo sample --needs action --no-follow-ups --until 2099-02-03 >/dev/null || fail "hold failed"
   FAKE_QUARTERDECK_CAPS=$caps captain "$home" answer chore --decision-file "$words" --source Quarterdeck >/dev/null \
     || fail "answer failed"
   assert_contains "$(tasks_in "$home" show chore --full)" "state: done" "the fixture did not close the task"

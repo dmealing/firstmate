@@ -712,7 +712,7 @@ cmd_park() {
   fi
   record_write "$id" "pr=$pr" "head=$head" "parked_at=$parked_at" "slot_leased=$lease" \
     || die "$id: the agent was stopped but its park record could not be marked parked; the next tick settles it"
-  line=$(status_stamp_line "paused: parked on review: PR $pr clean at ${head:0:12}; agent stopped, relaunches on review activity")
+  line=$(status_stamp_line "paused [wait=pr]: parked on review: PR $pr clean at ${head:0:12}; agent stopped, relaunches on review activity")
   status_append "$id" "$line"
   fm_parent_channel_report "$FM_HOME" "$STATE" "$line" >/dev/null 2>&1 || true
   printf 'parked %s: PR %s clean at %s; agent stopped\n' "$id" "$pr" "${head:0:12}"

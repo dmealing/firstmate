@@ -206,7 +206,8 @@ esac
 . "$SCRIPT_DIR/fm-plan-parent-lib.sh"
 PAUSED_VERB=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
 IFS= read -r -d '' CREWMATE_PAUSE_INSTRUCTIONS <<EOF || true
-   Use \`$PAUSED_VERB: {why}\` - distinct from \`blocked:\` - when deliberately waiting for work or an external condition expected to clear on its own.
+   Use \`$PAUSED_VERB [wait=<whose turn>] [at=<epoch>]: {what you wait for}\` - distinct from \`blocked:\` - when deliberately waiting for something expected to clear on its own.
+   Whose turn is \`check\` for a check of our own such as a second reading or firstmate's yes, \`dependency\` for other work, or \`external\` for something outside; every pause carries one, also a pause your instructions order, and a question for the captain is \`needs-decision:\`, never a pause.
    When you stop for a look at pictures - screenshots or another visual artifact - write \`$PAUSED_VERB [at=<epoch>] [look=<folder under the task's data directory that holds them>]: <reason>\`, so the supervisor can show the worker where the pictures are.
    Before ending your turn with your own background shell or monitor still running, or before waiting on your own pipeline run, a long foreground command, or your own validation round, append \`$PAUSED_VERB [wait=job] [at=<epoch>]: {job and completion condition}\` to the status file.
    Name what you are waiting for and what will let you resume; do not repeat the declaration on every poll.
@@ -578,10 +579,10 @@ A wait your shell can watch this way needs no `paused:` line, except your own pi
 EOF
 WAIT_SECTION=${WAIT_SECTION%$'\n'}
 # Only a home in the Plan has `work-axi wait` to name a wait with; the watcher
-# asks once about a wait that names nothing (ask_unnamed_wait in fm-watch.sh).
+# asks once about a wait that does not say enough (ask_unnamed_wait in fm-watch.sh).
 if [ "$KIND" != secondmate ] && fm_plan_home_label "$FM_HOME" "$DATA" >/dev/null; then
   CREWMATE_PAUSE_INSTRUCTIONS+="   When you wait for other work or for a check outside your own session, name it with \`work-axi wait\`, which also writes the \`$PAUSED_VERB\` line for you:
-   \`work-axi wait $ID --on api-change --until merged\` for a job in the Plan (its key, and \`accepted\`, \`merged\` or \`live\`), or \`work-axi wait $ID --for \"the security review\"\` for a check that is not a Plan job.
+   \`work-axi wait $ID --on api-change --until merged\` for a job in the Plan (its key, and \`accepted\`, \`merged\` or \`live\`), or \`work-axi wait $ID --for \"the security review\"\` for a check of our own that is not a Plan job.
 "
 fi
 WAIT_BLOCK=
@@ -667,7 +668,7 @@ Report only true captain-relevant outcomes or a declared external wait by append
 States: working, needs-decision, blocked, $PAUSED_VERB, done, failed.
 Substitute \`<epoch>\` with the current Unix time in seconds - run \`date +%s\` and write the number it printed; a stamp that is not plain digits records no time at all.
 Keep each line at or under 300 characters, stamp included; write it as one plain sentence, not a string of internal labels; put longer detail in a doc under your home's \`data/\` and name it on the line as \`ref=<path>\` (the firstmate scripts that write status lines apply the same cap themselves).
-Use \`$PAUSED_VERB: {why}\` (distinct from \`blocked:\`) only when your domain is deliberately idling on a known external wait you expect to clear on its own, naming when it clears with \`until <YYYY-MM-DDTHH:MMZ>\` (UTC) when you know; use \`blocked:\` when you are stuck and need firstmate to act.
+Use \`$PAUSED_VERB [wait=<whose turn>] [at=<epoch>]: {why}\` (distinct from \`blocked:\`; whose turn is \`check\` for a check of our own, \`dependency\` for other work, \`external\` for something outside) only when your domain is deliberately idling on a known external wait you expect to clear on its own, naming when it clears with \`until <YYYY-MM-DDTHH:MMZ>\` (UTC) when you know; use \`blocked:\` when you are stuck and need firstmate to act.
 Use this only for material phase changes, a captain decision, a real blocker, a failure, work ready for review, or work you landed.
 Work you landed includes a merge you performed yourself under standing merge authority and one the captain merged on the forge: under that authority nothing is ever \"ready for review\", so a landed merge that goes unreported reaches the captain as silence.
 This is also how you return the answer to a marked from-firstmate request above.

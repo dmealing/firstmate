@@ -683,9 +683,9 @@ test_a_repeated_later_date_is_confirmed_each_time() {
   local home key item show wakes adds press caps="action actions snooze wait response result-text"
   home=$(page_home same-date)
   FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold chore --title "Chore" --reason "captain must do the chore" \
-    --repo sample --needs action --until 2099-02-03 >/dev/null || fail "hold failed"
+    --repo sample --needs action --no-follow-ups --until 2099-02-03 >/dev/null || fail "hold failed"
   FM_CAPTAIN_HOLD_NOW=2026-02-03T04:05:06Z FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold chore --new-question \
-    --reason "captain must do the new chore" --needs action --until 2099-02-03 >/dev/null || fail "replacing hold failed"
+    --reason "captain must do the new chore" --needs action --no-follow-ups --until 2099-02-03 >/dev/null || fail "replacing hold failed"
   key=$(jq -r '[.[] | select(.status == "open")][0].key' "$home/page.json")
   arm_listener "$home"
   for press in 2026-02-04T10:00:00Z 2026-02-05T10:00:00Z; do
@@ -811,7 +811,7 @@ test_an_answered_todo_comes_back_only_with_a_new_question() {
   mv "$home/page.saved" "$home/page.json"
 
   FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold chore --reason "the folder is empty; where is the file?" \
-    --needs action >/dev/null || fail "the new question failed"
+    --needs action --no-follow-ups >/dev/null || fail "the new question failed"
   FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" sync >/dev/null || fail "sync after the new question failed"
   new=$(jq -r '.[] | select(.status == "open") | .key' "$home/page.json")
   assert_equals "fm:testhome:chore:2:20260102040000" "$new" "the new question does not have exactly one new card"
@@ -893,7 +893,7 @@ test_a_comment_keeps_its_card_open_and_owed() {
     FAKE_QUARTERDECK_CAPS=$COMMENT_CAPS quarterdeck "$home" note "$task" >/dev/null || fail "note failed"
     assert_card_owed "$home" "$task" "$words"
     if [ "$task" = todo ]; then
-      out=$(FAKE_QUARTERDECK_CAPS=$COMMENT_CAPS captain "$home" hold todo --reason "captain must do todo" --needs action \
+      out=$(FAKE_QUARTERDECK_CAPS=$COMMENT_CAPS captain "$home" hold todo --reason "captain must do todo" --needs action --no-follow-ups \
         --option "Send it" --until 2099-02-03 2>&1) || fail "the repeated hold failed: $out"
       assert_contains "$out" "fm-quarterdeck.sh reply todo" "the repeated hold does not say how to answer: $out"
       assert_card_owed "$home" "$task" "$words"
@@ -1083,7 +1083,7 @@ assert_not_asked_again() {
   local home=$1 question=$2 out before caps="action actions already-done snooze wait response result-text"
   shift 2
   before=$(jq -c '[.[] | {key, status}]' "$home/page.json")
-  out=$(FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold chore --reason "$question" --needs action "$@" 2>&1) \
+  out=$(FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold chore --reason "$question" --needs action --no-follow-ups "$@" 2>&1) \
     || fail "the repeated hold failed: $out"
   assert_contains "$out" "the captain already answered this" "the team is not told the question is answered"
   FAKE_QUARTERDECK_CAPS=$caps quarterdeck "$home" sync >/dev/null || fail "sync failed"
@@ -1094,14 +1094,14 @@ test_the_same_question_is_not_asked_again_after_its_date() {
   local home key question="captain must do chore" caps="action actions already-done snooze wait response result-text"
   home=$(page_home date-passed)
   FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold chore --title "Chore" --reason "$question" \
-    --repo sample --needs action --until 2020-01-01 >/dev/null || fail "hold failed"
+    --repo sample --needs action --no-follow-ups --until 2020-01-01 >/dev/null || fail "hold failed"
   assert_contains "$(tasks_in "$home" show chore --full)" "held: no" "the hold date has not passed"
   key=fm:testhome:chore:1:$STAMP
   arm_listener "$home"
   answer_in_words "$home" "$key"
   FM_CAPTAIN_HOLD_NOW=2026-01-02T04:00:00Z assert_not_asked_again "$home" "$question" --until 2020-01-01
   FM_CAPTAIN_HOLD_NOW=2026-01-02T05:00:00Z FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold chore \
-    --reason "where did you put it?" --needs action >/dev/null || fail "the new question failed"
+    --reason "where did you put it?" --needs action --no-follow-ups >/dev/null || fail "the new question failed"
   assert_equals 1 "$(jq '[.[] | select(.status == "open")] | length' "$home/page.json")" \
     "the new question does not have exactly one card"
   assert_equals 2 "$(jq length "$home/page.json")" "more than one new card was made"
@@ -1113,7 +1113,7 @@ test_the_same_later_question_survives_a_rewritten_body() {
   home=$(page_home second-occurrence)
   hold_todo "$home" chore
   FM_CAPTAIN_HOLD_NOW=2026-01-02T04:00:00Z FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold chore \
-    --reason "$question" --needs action >/dev/null || fail "the second question failed"
+    --reason "$question" --needs action --no-follow-ups >/dev/null || fail "the second question failed"
   key=fm:testhome:chore:2:$STAMP
   assert_equals open "$(item_status "$home" "$key")" "the second question has no card"
   arm_listener "$home"

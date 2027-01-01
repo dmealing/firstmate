@@ -371,6 +371,26 @@ status_wait_is_unnamed() {  # <status-line>
   case "$__fm_uw_note" in 'waiting for '*[![:space:]]*) return 1 ;; esac
 }
 
+# 0 when a paused line does not say whose turn it is: it carries no "[wait=...]"
+# tag this list knows, placed as "[wait=job]" is above, and no "[look=...]" tag,
+# which waits for the supervisor. Quarterdeck reads the same tags. The words of
+# the pause are never searched, so a pause that reads like a question still counts.
+status_wait_turn_is_unsaid() {  # <status-line>
+  local __fm_tu_line __fm_tu_note __fm_tu_tags __fm_tu_tag
+  _fm_status_unstamped "$1" __fm_tu_line
+  status_is_paused "$__fm_tu_line" || return 1
+  __fm_tu_tags=${__fm_tu_line%%:*}
+  __fm_tu_note=
+  case "$__fm_tu_line" in *:*) __fm_tu_note=${__fm_tu_line#*:} ;; esac
+  __fm_tu_note=${__fm_tu_note#"${__fm_tu_note%%[![:space:]]*}"}
+  case "$__fm_tu_note" in \[*\]*) __fm_tu_tags="$__fm_tu_tags ${__fm_tu_note%%\]*}]" ;; esac
+  case "$__fm_tu_tags" in *\[look=*) return 1 ;; esac
+  for __fm_tu_tag in captain human check job validation review firstmate secondmate main dependency task pr external; do
+    case "$__fm_tu_tags" in *"[wait=$__fm_tu_tag]"*) return 1 ;; esac
+  done
+  return 0
+}
+
 # 0 if a status line's leading verb is the pause verb (paused: <reason>). A pure
 # read of the line itself, so the daemon's classify_stale can reuse the last line
 # it already read without a fm-crew-state.sh call. Matches only the verb before the
