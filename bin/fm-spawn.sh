@@ -5122,6 +5122,10 @@ if [ "$KIND" = ship ] || [ "$KIND" = scout ]; then
     echo "error: $BRIEF ## Captain's intent has an operator-address line: $ADDRESS_LINE; write the captain's actual words without a Captain label or address before spawn, since the heading already records provenance" >&2
     exit 1
   fi
+  if [ "$RELAUNCH" -eq 0 ] && BARE_PAUSE_LINE=$(fm_brief_bare_keyed_pause_line "$BRIEF"); then
+    echo "error: $BRIEF orders a bare keyed pause without a wait= tag: $BARE_PAUSE_LINE; for finished work or an open, ready pull request (even when not merging), write \`done [at=<epoch>]: PR <url>\` (or \`done [at=<epoch>]: PR <url> checks green\`); for a real wait, include a known \`[wait=<whose turn>]\` tag such as \`[wait=check]\`, \`[wait=dependency]\`, \`[wait=external]\`, or \`[wait=job]\`, or use \`needs-decision\` for a captain question" >&2
+    exit 1
+  fi
   if [ "$KIND" = ship ] && [ "$MODE" = no-mistakes ]; then
     if fm_brief_task_heading_present "$BRIEF" "## Captain's intent"; then
       CAPTAIN_INTENT=$(fm_brief_task_heading_body "$BRIEF" "## Captain's intent")

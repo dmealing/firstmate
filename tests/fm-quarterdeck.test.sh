@@ -869,7 +869,7 @@ test_a_removed_date_clears_the_page_snooze() {
   fi
   FAKE_QUARTERDECK_CAPS=snooze captain "$home" hold dated --reason "captain revisits" >/dev/null \
     || fail "undated repeat hold failed"
-  today=$(date -u +%Y-%m-%d)
+  today=$(date +%Y-%m-%d)
   [ "$(jq -r '.snoozedUntil' <<<"$(page_item "$home" "$key")")" = "$today" ] \
     || fail "the page stayed snoozed on a live call: $(page_item "$home" "$key")"
   pass "a date set by the home is not read back, and removing it unsnoozes the item"

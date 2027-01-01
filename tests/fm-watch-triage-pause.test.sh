@@ -2434,6 +2434,101 @@ test_a_pause_without_a_turn_is_asked_once() {
   pass "a pause that does not say whose turn it is gets one question, also in a home without the Plan"
 }
 
+test_bare_pause_with_ready_pr_is_done_and_not_asked() {
+  local dir pr line got record rc=0
+  pr='https://github.com/example/sample/pull/42'
+  line=$(printf 'working [at=100]: started\npaused [key=pr-ready] [at=200]: PR %s open and ready, not merging per brief' "$pr")
+  dir=$(unnamed_wait_case ready-pr-meta "$line")
+  printf 'pr=%s\n' "$pr" >> "$dir/state/until.meta"
+
+  # Status readers turn the bare pause into done with the recorded PR.
+  got=$(last_status_line "$dir/state/until.status")
+  assert_equals "done [at=200]: PR $pr" "$got" "last_status_line did not turn bare pause with recorded PR into done"
+  got=$(last_crew_status_line "$dir/state/until.status")
+  assert_equals "done [at=200]: PR $pr" "$got" "last_crew_status_line did not turn bare pause with recorded PR into done"
+  got=$(status_declared_wait_line "$dir/state/until.status")
+  assert_equals "" "$got" "status_declared_wait_line treated a ready-PR bare pause as a declared wait"
+  record=$(status_span_first_actionable_record "$dir/state/until.status" 0) || rc=$?
+  [ "$rc" -eq 0 ] || fail "status_span_first_actionable_record did not treat ready-PR bare pause as actionable (rc=$rc)"
+  assert_contains "$record" "done [at=200]: PR $pr" "actionable span did not report done with the PR"
+  stale_is_terminal 'test:fm-until' "$dir/state" || fail "stale_is_terminal did not treat ready-PR bare pause as terminal"
+
+  # Watcher poll does not ask the worker anything.
+  unnamed_wait_poll "$dir"
+  [ "$(questions_asked "$dir")" = 0 ] || fail "worker with ready PR was asked a question"
+
+  # Same when meta has no pr= yet, only contributions.json observes open non-draft PR.
+  grep -v '^pr=' "$dir/state/until.meta" > "$dir/state/until.meta.tmp" && mv "$dir/state/until.meta.tmp" "$dir/state/until.meta"
+  mkdir -p "$dir/data/until"
+  jq -n --arg url "$pr" '{
+    schema: "fm-contributions.v1",
+    task: "until",
+    records: [{
+      url: $url, kind: "pr", error: null, retired: null,
+      observation: {state: "open", draft: false}
+    }]
+  }' > "$dir/data/until/contributions.json"
+  got=$(last_status_line "$dir/state/until.status")
+  assert_equals "done [at=200]: PR $pr" "$got" "contributions.json open ready PR did not turn bare pause into done"
+  unnamed_wait_poll "$dir"
+  [ "$(questions_asked "$dir")" = 0 ] || fail "worker with contributions.json open ready PR was asked a question"
+
+  # A draft PR is NOT ready: bare pause stays paused and gets asked once.
+  jq -n --arg url "$pr" '{
+    schema: "fm-contributions.v1",
+    task: "until",
+    records: [{
+      url: $url, kind: "pr", error: null, retired: null,
+      observation: {state: "open", draft: true}
+    }]
+  }' > "$dir/data/until/contributions.json"
+  got=$(last_status_line "$dir/state/until.status")
+  assert_contains "$got" "paused [key=pr-ready]" "draft PR must not turn bare pause into done"
+  unnamed_wait_poll "$dir"
+  [ "$(questions_asked "$dir")" = 1 ] || fail "bare pause with draft PR was not asked once: $(questions_asked "$dir")"
+
+  # A merged/retired PR is NOT open: bare pause stays paused.
+  rm -f "$dir/data/until/contributions.json"
+  printf 'pr=%s\n' "$pr" >> "$dir/state/until.meta"
+  printf 'fm-pr-poll-merge-notified-v1\ngithub\ngithub.com\nexample/sample\n42\n' > "$dir/state/until.pr-poll-merge-notified"
+  got=$(last_status_line "$dir/state/until.status")
+  assert_contains "$got" "paused [key=pr-ready]" "merged PR must not turn bare pause into done"
+  rm -f "$dir/state/until.pr-poll-merge-notified"
+
+  # Real waits (any known wait= tag, look=, captain-held, review-park) still stay paused even with a ready PR.
+  for wait_line in \
+    'paused [wait=job] [at=201]: running tests' \
+    'paused [wait=validation] [at=201]: pipeline running' \
+    'paused [wait=captain] [at=201]: waiting on card' \
+    'paused [wait=check] [at=201]: second reading' \
+    'paused [wait=dependency] [at=201]: waiting for api' \
+    'paused [wait=external] [at=201]: vendor reply' \
+    'paused [wait=pr] [at=201]: parked on review' \
+    'paused [at=201] [look=shots]: pictures ready' \
+    'captain-held [key=k] [at=201]: held for captain'; do
+    rewrite_wait "$dir" "$wait_line"
+    got=$(last_status_line "$dir/state/until.status")
+    assert_equals "$wait_line" "$got" "real wait was rewritten despite explicit tag: $wait_line"
+  done
+  rewrite_wait "$dir" 'paused [key=pr-ready] [at=202]: parked on review'
+  : > "$dir/state/until.review-park"
+  got=$(last_status_line "$dir/state/until.status")
+  assert_contains "$got" "paused [key=pr-ready]" "review-parked lane was rewritten to done"
+  rm -f "$dir/state/until.review-park"
+
+  # Secondmates and scouts never deliver PRs.
+  awk '{ sub(/^kind=ship$/, "kind=secondmate"); print }' "$dir/state/until.meta" > "$dir/state/until.meta.tmp" \
+    && mv "$dir/state/until.meta.tmp" "$dir/state/until.meta"
+  got=$(last_status_line "$dir/state/until.status")
+  assert_contains "$got" "paused [key=pr-ready]" "secondmate pause was rewritten to done"
+  awk '{ sub(/^kind=secondmate$/, "kind=scout"); print }' "$dir/state/until.meta" > "$dir/state/until.meta.tmp" \
+    && mv "$dir/state/until.meta.tmp" "$dir/state/until.meta"
+  got=$(last_status_line "$dir/state/until.status")
+  assert_contains "$got" "paused [key=pr-ready]" "scout pause was rewritten to done"
+
+  pass "a bare pause on a ship with an open ready PR is handled as done without asking, while drafts, merged PRs, and real waits stay paused"
+}
+
 test_first_sight_of_an_unnamed_wait_asks_with_pause_cadence() {
   local dir
   dir=$(unnamed_wait_case unnamed-first 'paused: seed')
@@ -2988,6 +3083,7 @@ fm_test_run \
   test_unnamed_dependency_wait_gets_one_question \
   test_named_or_other_waits_get_no_question \
   test_a_pause_without_a_turn_is_asked_once \
+  test_bare_pause_with_ready_pr_is_done_and_not_asked \
   test_first_sight_of_an_unnamed_wait_asks_with_pause_cadence \
   test_paused_bg_job_without_until_stays_silent_after_the_job_ends \
   test_paused_bg_job_until_timeout_rechecks_after_the_job_ends \

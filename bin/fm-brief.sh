@@ -208,6 +208,7 @@ PAUSED_VERB=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
 IFS= read -r -d '' CREWMATE_PAUSE_INSTRUCTIONS <<EOF || true
    Use \`$PAUSED_VERB [wait=<whose turn>] [at=<epoch>]: {what you wait for}\` - distinct from \`blocked:\` - when deliberately waiting for something expected to clear on its own.
    Whose turn is \`check\` for a check of our own such as a second reading or firstmate's yes, \`dependency\` for other work, or \`external\` for something outside; every pause carries one, also a pause your instructions order, and a question for the captain is \`needs-decision:\`, never a pause.
+   Never use \`$PAUSED_VERB\` when your work is finished or your pull request is open and ready (not merging is never a reason to pause - firstmate handles merging): append \`done [at=<epoch>]: ...\` instead.
    When you stop for a look at pictures - screenshots or another visual artifact - write \`$PAUSED_VERB [at=<epoch>] [look=<folder under the task's data directory that holds them>]: <reason>\`, so the supervisor can show the worker where the pictures are.
    Before ending your turn with your own background shell or monitor still running, or before waiting on your own pipeline run, a long foreground command, or your own validation round, append \`$PAUSED_VERB [wait=job] [at=<epoch>]: {job and completion condition}\` to the status file.
    Name what you are waiting for and what will let you resume; do not repeat the declaration on every poll.

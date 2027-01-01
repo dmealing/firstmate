@@ -73,8 +73,8 @@
 # (fm_dod_ready_note_url in bin/fm-dod-lib.sh) naming a supported PR URL, so
 # prose around the URL, a line saying the PR is not ready, and any later crew
 # line each leave nothing to record. The one later crew line read past is a
-# paused: line whose every PR URL is that ready PR and that names it at least
-# once, because a worker declares its review wait right after reporting ready.
+# paused [wait=pr]: line whose every PR URL is that ready PR and that names it
+# at least once, such as review-parking (bin/fm-park.sh) after a ready report.
 # Punctuation around a PR URL in that line and a #fragment after it are ignored.
 # A candidate is a task record that is not a
 # secondmate or scout and has no pr= line, has the reported pr= but no valid
@@ -366,7 +366,7 @@ fi
 if [ "$PROVIDER" = github ] && [ "${FM_PR_CHECK_MERGE:-}" != 1 ] && command -v gh >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
   DRAFT_JSON=$(gh pr view "$URL" --json isDraft 2>/dev/null || true)
   if [ "$(fm_pr_json_draft_state "$DRAFT_JSON")" = true ]; then
-    echo "error: $URL is a draft pull request; a draft cannot be merged, so merge monitoring would wait for an event that cannot occur - mark it ready for review and arm again, or declare a wait instead of done if the draft is deliberate" >&2
+    echo "error: $URL is a draft pull request; a draft cannot be merged, so merge monitoring would wait for an event that cannot occur - mark it ready for review and arm again, or declare a paused [wait=<whose turn>] wait instead of done if the draft is deliberate" >&2
     exit 1
   fi
 fi

@@ -411,6 +411,7 @@ status_event_json() {  # <observed-status-log> [<contract-path>]
   if [ -f "$log" ]; then
     present=1
     raw=$(last_nonempty_line "$log" || true)
+    status_ready_pr_done_line "$path" "$raw" raw || true
     verb=$(status_line_verb "$raw")
     note=$(status_line_note "$raw")
     epoch=$(status_line_at_epoch "$raw") || epoch=null

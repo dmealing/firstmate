@@ -3143,9 +3143,10 @@ paused_recheck_silent() {  # <window> <statusf> <key> <declaration> <status-age>
 # <task>.inbox/.wait-asked holds that number so later polls stop here. A home
 # without the Plan has no `work-axi wait`, so its question shows the line itself.
 ask_unnamed_wait() {  # <task> <declared-wait-line>
-  local task=$1 meta="$STATE/$1.meta" kind before dir why work check
+  local task=$1 meta="$STATE/$1.meta" kind before dir why work check ready_pr=''
   local verb=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
   if status_wait_turn_is_unsaid "$2"; then
+    status_task_ready_pr "$STATE/$task.status" ready_pr && return 0
     why='whose turn it is'
   elif status_wait_is_unnamed "$2"; then
     why='what you wait for'

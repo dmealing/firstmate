@@ -498,7 +498,7 @@ notice_parent_report_failed() { # <record> <fingerprint> <payload>
 # terminal record whose continuation prose trails it, and an unfinished line of
 # ordinary prose withholds nothing.
 child_terminal_ledger_line() { # <status>
-  local status=$1 snapshot last marker='__FM_LEDGER_SNAPSHOT_END__'
+  local status=$1 snapshot last marker='__FM_LEDGER_SNAPSHOT_END__' tail_raw='' tail_norm=''
   [ -f "$status" ] && [ ! -L "$status" ] && [ -s "$status" ] || return 1
   last=$(last_status_line "$status")
   case "$(status_line_verb "$last")" in done|failed) ;; *) return 1 ;; esac
@@ -506,6 +506,14 @@ child_terminal_ledger_line() { # <status>
   case "$snapshot" in
     *$'\n'"$marker") ;;
     "$last$marker"|*$'\n'"$last$marker") return 2 ;;
+    *)
+      tail_raw=${snapshot%"$marker"}
+      tail_raw=${tail_raw##*$'\n'}
+      if [ -n "$tail_raw" ] && status_ready_pr_done_line "$status" "$tail_raw" tail_norm \
+        && [ "$tail_norm" = "$last" ]; then
+        return 2
+      fi
+      ;;
   esac
   printf '%s\n' "$last"
 }
