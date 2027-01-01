@@ -89,7 +89,7 @@ Do not change the type, the epic or the stage of the work to get past the check.
 
 ## Sizes
 
-In a project that checks sizes, no task starts without one, whatever its type: give `--size-hours <n>` when you add the task.
+In a project that checks sizes, no feature starts without one: give `--size-hours <n>` when you add it.
 The number is agent hours with tests and review.
 When an epic comes to more than 8 hours together, ask the owner before you start it: now, later or drop.
 After their now, `work-axi size-yes <epic> --hours <n> --from <question-key>` records it.

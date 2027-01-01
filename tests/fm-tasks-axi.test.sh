@@ -510,12 +510,12 @@ test_add_names_its_plan_parent() {
     # The background copy is a separate case; here only the add itself writes.
     mkdir -p "$dir/plainbin"
     # shellcheck disable=SC2016 # the stub expands $1 and $@ when it runs, not here
-    printf '#!/usr/bin/env bash\n[ "$1" != import ] || exit 0\nexec %q "$@"\n' \
-      "$(command -v work-axi)" > "$dir/plainbin/work-axi"
+    printf '#!/usr/bin/env bash\n[ "$1" != import ] || exit 0\nif [ "$1 $2 $3" = "project show alpha" ] && [ -e %q ]; then %q "$@" | jq ".document_rules = [{}]"; exit; fi\nexec %q "$@"\n' \
+      "$dir/ruled" "$(command -v work-axi)" "$(command -v work-axi)" > "$dir/plainbin/work-axi"
     chmod +x "$dir/plainbin/work-axi"
     PATH="$dir/plainbin:$PATH"
     work-axi home add t --role first_mate >/dev/null
-    work-axi project set alpha >/dev/null
+    work-axi project set alpha --origin acme/alpha-web >/dev/null
     work-axi add initiative ini --name Ini --home t --asked "test fixture" >/dev/null
     work-axi add epic ep --parent ini --name Ep --home t >/dev/null
     parent_of() { work-axi show "$1" --json | jq -r .parent.key; }
@@ -544,6 +544,29 @@ test_add_names_its_plan_parent() {
     out=$(wrapper_from_code "$dir" add t13 "stranger" --epic ep --repo not-in-plan --asked "test fixture" 2>&1) \
       || fail "a repository the Plan does not know failed the add: $out"
     assert_equals none "$(project_of t13)" "an unknown repository became a project"
+    assert_contains "$out" "the Plan has no project for the repository not-in-plan" "an unknown repository was dropped in silence"
+    # The project is found by its repository: its name alone, or the origin of this home's clone.
+    wrapper_from_code "$dir" add t20 "by repository" --epic ep --repo alpha-web --size-hours 1.5 --asked "test fixture" >/dev/null \
+      || fail "an add under the repository's own name failed"
+    assert_equals alpha "$(project_of t20)" "the repository's own name did not find the project"
+    assert_equals 1.5 "$(work-axi show t20 --json | jq -r .item.size_hours)" "--size-hours did not reach the Plan"
+    git init -q "$dir/home/projects/local-name"
+    git -C "$dir/home/projects/local-name" remote add origin https://github.com/acme/alpha-web.git
+    wrapper_from_code "$dir" add t21 "by clone" --epic ep --repo local-name --asked "test fixture" >/dev/null \
+      || fail "an add under the clone's name failed"
+    assert_equals alpha "$(project_of t21)" "the origin of the clone did not find the project"
+    # Once a project has rules, a new feature is not filed under an unknown one.
+    : > "$dir/ruled"
+    rc=0
+    out=$(wrapper_from_code "$dir" add t22 "stranger" --epic ep --repo not-in-plan --asked "test fixture" 2>&1) || rc=$?
+    assert_equals 2 "$rc" "a feature under an unknown repository was filed: $out"
+    assert_contains "$out" "work-axi project list" "the refusal does not say how to go on: $out"
+    ! grep -q t22 "$dir/home/data/backlog.md" || fail "a refused feature wrote a row"
+    wrapper_from_code "$dir" add t22 "stranger" --epic ep --repo not-in-plan --bug "it breaks" >/dev/null 2>&1 \
+      || fail "a bug fix under an unknown repository was refused"
+    wrapper_from_code "$dir" add t23 "look" --epic ep --repo=not-in-plan --kind=scout --asked "test fixture" >/dev/null 2>&1 \
+      || fail "research under an unknown repository was refused"
+    rm "$dir/ruled"
     assert_equals ep "$(parent_of t13)" "an unknown repository lost the task's place"
     assert_equals ep "$(parent_of t2)" "a task --epic did not share its epic"
     wrapper_from_code "$dir" add t3 "new area" --new-epic "New Area" --initiative ini --asked "test fixture" >/dev/null \
@@ -588,7 +611,8 @@ test_add_names_its_plan_parent() {
     assert_contains "$out" "--asked" "the --unsorted refusal must name --asked"
     for refused in 'add --kind ship t10 late-id --unsorted why' 'add t11 question --kind captain --unsorted why' \
       'add title --mint --unsorted why' 'add t12 waiting --new-epic Fresh --initiative waiting' \
-      'add t14 sized --epic ep --size huge'; do
+      'add t14 sized --epic ep --size huge' \
+      'add t14 sized --epic ep --asked words --size-hours huge'; do
       rc=0
       # shellcheck disable=SC2086 # Split the case into words.
       wrapper_from_code "$dir" $refused >/dev/null 2>&1 || rc=$?

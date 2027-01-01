@@ -23,8 +23,12 @@
 # writing. If the Plan write fails the row stays, the finishing command is
 # printed, and the exit is 1. A row that already exists needs no flag, and neither
 # does a captain question (`--kind captain`). Elsewhere `add` is unchanged.
-# These flags never reach tasks-axi. The row's repository becomes its project in
-# the Plan when the Plan knows that project.
+# These flags never reach tasks-axi. The Plan's project for the row's repository
+# (fm_plan_project_of in bin/fm-plan-parent-lib.sh) becomes the task's project.
+# When the Plan has none, one line on stderr says so and the task has no
+# project. A new feature is then refused before the row is written, once any
+# project of the Plan asks for documents or sizes, since those rules are found
+# through the project.
 #
 # Every successful backlog change, `add` included, then starts
 # bin/fm-plan-refresh.sh, which copies it to the Plan in the background. In a
@@ -34,7 +38,8 @@
 # `add` also takes the Plan's reason flags - at most one of --asked "<words, or
 # card or note id>", --piece-of <task, card or note id>, --bug "<what is
 # broken>", or --urgent "<why it cannot wait>" - plus --type <work type>
-# (defaulting to bug with --bug or --urgent), which it forwards to the Plan
+# (defaulting to bug with --bug or --urgent) and --size-hours <number>, the
+# rough size in agent hours, which it forwards to the Plan
 # write and keeps from tasks-axi, never recording a task as approved unless a
 # reason was given. work-axi add --help owns their values and when the Plan
 # takes a new task straight in or holds it back as a waiting idea. When the Plan
@@ -222,7 +227,7 @@ case "${1:-}" in
 esac
 
 CAPTAIN=0 EPIC='' NEW_EPIC='' INITIATIVE='' UNSORTED='' PARENT_FLAGS=0 ADD=0
-REASON_FLAGS=() WORK_TYPE=''
+REASON_FLAGS=() WORK_TYPE='' SIZE_HOURS=''
 case "${1:-}" in
   add|create)
     ADD=1
@@ -247,7 +252,7 @@ case "${1:-}" in
           esac
           [ "$flag" = --initiative ] || PARENT_FLAGS=$((PARENT_FLAGS + 1))
           ;;
-        --asked|--piece-of|--bug|--urgent|--type|--asked=*|--piece-of=*|--bug=*|--urgent=*|--type=*)
+        --asked|--piece-of|--bug|--urgent|--type|--size-hours|--asked=*|--piece-of=*|--bug=*|--urgent=*|--type=*|--size-hours=*)
           flag=${1%%=*}
           if [ "$flag" = "$1" ]; then
             [ "$#" -gt 1 ] || fail "$flag needs a value"
@@ -259,6 +264,9 @@ case "${1:-}" in
           case "$value" in *[![:space:]]*) ;; *) fail "$flag needs a value" ;; esac
           if [ "$flag" = --type ]; then
             WORK_TYPE=$value
+          elif [ "$flag" = --size-hours ]; then
+            [[ "$value" =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$ ]] || fail "--size-hours needs a number of agent hours"
+            SIZE_HOURS=$value
           else
             REASON_FLAGS+=("$flag" "$value")
           fi
@@ -590,15 +598,22 @@ fi
 [ -n "$PLAN_LABEL" ] || change_backlog
 
 # The id is the first positional after `add`, wherever the flags sit; --mint has none.
-ID='' MINT=0 value_next=0
+ID='' MINT=0 KIND='' REPO='' value_next=0
 for arg in "${ARGS[@]:1}"; do
-  if [ "$value_next" = 1 ]; then
+  case "$value_next" in
+    0) ;;
+    --kind) KIND=$arg ;;
+    --repo) REPO=$arg ;;
+  esac
+  if [ "$value_next" != 0 ]; then
     value_next=0
     continue
   fi
   case "$arg" in
     --mint) MINT=1 ;;
-    --kind|--repo|--body|--body-file|--blocked-by|--pr|--report|--priority|--prefix) value_next=1 ;;
+    --kind=*) KIND=${arg#*=} ;;
+    --repo=*) REPO=${arg#*=} ;;
+    --kind|--repo|--body|--body-file|--blocked-by|--pr|--report|--priority|--prefix) value_next=$arg ;;
     -*) ;;
     *) [ -n "$ID" ] || ID=$arg ;;
   esac
@@ -634,6 +649,7 @@ if [ "${#REASON_FLAGS[@]}" -eq 2 ]; then
   PLAN_FLAGS+=("${REASON_FLAGS[@]}")
 fi
 [ -z "$WORK_TYPE" ] || PLAN_FLAGS+=(--type "$WORK_TYPE")
+[ -z "$SIZE_HOURS" ] || PLAN_FLAGS+=(--size-hours "$SIZE_HOURS")
 
 # 1 when the Plan item in FM_PLAN_JSON is closed or its approval is not one of
 # <basis>, so the Plan would take a new task under it only as an idea.
@@ -679,6 +695,26 @@ if [ "${#REASON_FLAGS[@]}" -eq 0 ] && [ "$files_idea" = 1 ]; then
     fail "this files an idea, which the Plan does not take as a new task: place it under an approved, open epic with --epic <key>, or pass one of --asked, --piece-of, --type bug --bug, or --urgent"
 fi
 
+# Set PLAN_PROJECT for the repository <repo>. Returns 1 when the Plan has none.
+# A Plan that cannot be read leaves the name as it is: the write below then
+# fails and prints how to finish.
+plan_project() {  # <repo>
+  local project_rc=0
+  PLAN_PROJECT=
+  [ -n "$1" ] || return 0
+  fm_plan_project_of "${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}" "$1" || project_rc=$?
+  PLAN_PROJECT=$FM_PLAN_PROJECT
+  [ "$project_rc" != 2 ] || PLAN_PROJECT=$1
+  [ "$project_rc" != 1 ]
+}
+no_project="the Plan has no project for the repository"
+project_help="list them with work-axi project list, or add it with work-axi project set <name> --origin <owner/repo>"
+
+if ! plan_project "$REPO" && [ "${WORK_TYPE:-feature}" = feature ] && [ "$KIND" != scout ] \
+  && { [ "$MINT" = 1 ] || ! fm_plan_show "$ID"; } && fm_plan_has_rules; then
+  fail "$no_project $REPO, so nobody could tell which documents or size this feature needs; $project_help"
+fi
+
 out=$(tasks-axi "${ARGS[@]}")
 rc=$?
 printf '%s\n' "$out"
@@ -706,7 +742,9 @@ if [ -z "$id" ]; then
   printf 'fm-tasks-axi: the row is added, but its id could not be read, so the Plan was not written; move it with work-axi move <id> --parent <epic>\n' >&2
   exit 1
 fi
-if fm_plan_record "$PLAN_LABEL" "$id" "$title" "$kind" "$repo" "${place[@]}" ${PLAN_FLAGS[@]+"${PLAN_FLAGS[@]}"}; then
+plan_project "$repo" \
+  || printf 'fm-tasks-axi: %s %s, so %s has no project there; %s\n' "$no_project" "$repo" "$id" "$project_help" >&2
+if fm_plan_record "$PLAN_LABEL" "$id" "$title" "$kind" "$PLAN_PROJECT" "${place[@]}" ${PLAN_FLAGS[@]+"${PLAN_FLAGS[@]}"}; then
   if [ "${FM_PLAN_HELD_BACK:-0}" = 1 ]; then
     printf 'fm-tasks-axi: the Plan holds %s back because no reason was given; to let it in, pass --asked, --piece-of, --type bug --bug, or --urgent\n' "$id" >&2
   fi
