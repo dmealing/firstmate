@@ -174,7 +174,7 @@ test_retire_passes_reason_and_by_when_supported_and_falls_back_otherwise() {
   # or --by, while notices and answered items still close without them, and sync
   # retires an unanswered action card closed by a recorded cause cleanly.
   FAKE_QUARTERDECK_CAPS="action resolve-reason" captain "$home" hold act-retire --title "Act retire" \
-    --reason "confirm deploy?" --repo sample --needs action >/dev/null \
+    --reason "confirm deploy?" --repo sample --needs action --no-follow-ups >/dev/null \
     || fail "hold act-retire failed"
   local act_key="fm:testhome:act-retire:1:$STAMP"
   local strict_rc=0
@@ -249,7 +249,7 @@ test_only_a_resolution_for_this_question_closes_its_card() {
   assert_contains "$(cat "$home/state/.wake-queue")" "first hold it again with bin/fm-captain-hold.sh hold reask" \
     "card-unrecorded notice did not put re-holding first for an unheld task"
   assert_contains "$(cat "$home/state/.wake-queue")" "--needs action" \
-    "card-unrecorded notice did not include --needs action in the re-hold command"
+    "card-unrecorded notice did not include --needs action --no-follow-ups in the re-hold command"
   assert_contains "$(cat "$home/state/.wake-queue")" "--new-question" \
     "card-unrecorded notice did not note --new-question in the re-hold command"
   # Re-holding reask records a reconcile and closes the kept occurrence-2 card.
@@ -301,7 +301,7 @@ test_an_unapplied_answer_refuses_a_replacement() {
 
   (cd "$home" && tasks-axi unhold pending) >/dev/null || fail "could not unhold"
   before=$(cat "$home/data/backlog.md")
-  out=$(captain "$home" hold pending --reason "Pick X or Y?" --needs action 2>&1) \
+  out=$(captain "$home" hold pending --reason "Pick X or Y?" --needs action --no-follow-ups 2>&1) \
     && fail "a re-hold dropped an unapplied answer: $out"
   assert_contains "$out" "waiting to be applied" "the re-hold refusal did not name the waiting answer: $out"
   assert_equals "$before" "$(cat "$home/data/backlog.md")" "the refused re-hold changed the backlog"
@@ -422,7 +422,7 @@ exec "$TASKS_AXI_BIN" "\$@"
 SH
   chmod +x "$wrapbin/tasks-axi"
   if out=$(PATH="$wrapbin:$PATH" FM_CAPTAIN_HOLD_NOW=2026-02-04T05:06:07Z FAKE_QUARTERDECK_CAPS="resolve-reason" \
-    captain "$home" hold fail-rehold --reason "replacement question?" --needs action 2>&1); then
+    captain "$home" hold fail-rehold --reason "replacement question?" --needs action --no-follow-ups 2>&1); then
     fail "re-hold succeeded despite simulated tasks-axi hold failure: $out"
   fi
   show=$(tasks_in "$home" show fail-rehold --full)
@@ -434,7 +434,7 @@ SH
 
   # Retrying without --new-question succeeds because no resolution was recorded on the failed hold.
   FM_CAPTAIN_HOLD_NOW=2026-02-04T05:06:07Z FAKE_QUARTERDECK_CAPS="resolve-reason" \
-    captain "$home" hold fail-rehold --reason "replacement question?" --needs action >/dev/null \
+    captain "$home" hold fail-rehold --reason "replacement question?" --needs action --no-follow-ups >/dev/null \
     || fail "retry after failed re-hold was refused"
   second="fm:testhome:fail-rehold:2:20260204050607"
   assert_equals "open" "$(item_status "$home" "$second")" "retry did not publish replacement card"

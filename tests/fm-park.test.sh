@@ -436,7 +436,7 @@ test_park_stops_agent_records_lane_and_leases_slot() {
     || mode=$(stat -f %Lp "$w/state/lane.review-park" 2>/dev/null) \
     || fail "park: could not read record mode"
   [ "$mode" = 600 ] || fail "park: record is not private (mode=$mode)"
-  tail -1 "$w/state/lane.status" | grep -q "^paused \[at=[0-9]*\] \[for=none\] \[class=progress\]: parked on review: PR $GH_URL clean at ${head:0:12}" \
+  tail -1 "$w/state/lane.status" | grep -q "^paused \[wait=pr\] \[at=[0-9]*\] \[for=none\] \[class=progress\]: parked on review: PR $GH_URL clean at ${head:0:12}" \
     || fail "park: no declared wait in the status log: $(tail -1 "$w/state/lane.status")"
   [ "$(cat "$w/gh.count")" = 2 ] || fail "park: expected a fresh gate read and a re-check before the stop, got $(cat "$w/gh.count") reads"
   out=$(run_park "$w" list)

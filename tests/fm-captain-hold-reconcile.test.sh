@@ -531,7 +531,7 @@ test_reconcile_close_requires_non_blank_evidence_and_reopen_restores_call() {
     || fail "hold sup-again-q failed"
   run_captain "$home" answer sup-again-q --decision-file "$ev" --source "captain chat" --release >/dev/null \
     || fail "release sup-again-q failed"
-  run_captain "$home" hold sup-again-q --reason "Run the migration." --needs action --new-question >/dev/null \
+  run_captain "$home" hold sup-again-q --reason "Run the migration." --needs action --no-follow-ups --new-question >/dev/null \
     || fail "re-hold sup-again-q failed"
   run_captain "$home" reconcile close sup-again-q --evidence-file "$words" --by firstmate >/dev/null \
     || fail "reconcile close sup-again-q failed"

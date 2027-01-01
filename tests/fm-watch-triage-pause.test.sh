@@ -2400,19 +2400,38 @@ test_named_or_other_waits_get_no_question() {
   for line in 'paused [wait=dependency] [at=1]: waiting for api-change (Change the API) until merged' \
     'paused [wait=dependency] [at=1]: waiting for the security review' \
     'paused: [wait=dependency] waiting for the security review' \
-    'paused [wait=job] [at=1]: tests' 'paused: the vendor reply'; do
+    'paused [wait=job] [at=1]: tests' 'paused [wait=check] [at=1]: waiting for the second reading' \
+    'paused [wait=external] [at=1]: the vendor reply' 'paused: [wait=captain] which colour' \
+    'paused [wait=pr] [at=1]: parked on review' 'paused [at=1] [look=shots]: the pictures'; do
     rewrite_wait "$dir" "$line"
     unnamed_wait_poll "$dir"
     [ "$(questions_asked "$dir")" = 0 ] || fail "asked about: $line"
   done
-  rewrite_wait "$dir" 'paused: [wait=dependency] waiting for '
-  rm "$dir/qd/config.json"
+  pass "a wait that says whose turn it is gets no question"
+}
+
+# The job's own instructions ordered this stop, so its words read as if the
+# captain owed a yes, while a check of our own is what it waits for.
+test_a_pause_without_a_turn_is_asked_once() {
+  local dir line note
+  line=$(printf 'working: started\npaused [key=wording] [at=%s]: four changes need a yes before I go on' "$(date +%s)")
+  dir=$(unnamed_wait_case turnless "$line")
   unnamed_wait_poll "$dir"
-  [ "$(questions_asked "$dir")" = 0 ] || fail "a home without the Plan asked a question"
-  jq -n --arg home "Main=$dir" '{fleetHomes: [$home]}' > "$dir/qd/config.json"
+  [ "$(questions_asked "$dir")" = 1 ] || fail "a pause without a turn did not get exactly one question: $(questions_asked "$dir")"
+  note="$dir/state/until.inbox/001.msg"
+  assert_grep 'whose turn it is' "$note" "the question does not ask whose turn it is"
+  assert_grep 'work-axi wait until --for "<short name of the check>"' "$note" "the question does not show how to name our own check"
+  assert_grep 'even when your instructions ordered this pause' "$note" "the question leaves an ordered pause out"
   unnamed_wait_poll "$dir"
-  [ "$(questions_asked "$dir")" = 1 ] || fail "the same bare wait was not asked about in a home with the Plan"
-  pass "a named wait, another kind of wait, and a home without the Plan get no question"
+  [ "$(questions_asked "$dir")" = 1 ] || fail "the same pause was asked about again"
+  # Without the Plan there is no work-axi, so the question shows the line itself.
+  rm "$dir/qd/config.json" "$dir/state/until.inbox/.wait-asked" "$note"
+  unnamed_wait_poll "$dir"
+  [ "$(questions_asked "$dir")" = 1 ] || fail "a home without the Plan did not ask"
+  note=$(find "$dir/state/until.inbox" -maxdepth 1 -name '*.msg')
+  assert_grep 'paused [wait=check]' "$note" "the question does not show the line to write"
+  ! grep -q 'work-axi' "$note" || fail "a home without the Plan was told to use work-axi"
+  pass "a pause that does not say whose turn it is gets one question, also in a home without the Plan"
 }
 
 test_first_sight_of_an_unnamed_wait_asks_with_pause_cadence() {
@@ -2968,6 +2987,7 @@ fm_test_run \
   test_silent_recheck_flag_on_wakes_when_declared_time_is_due \
   test_unnamed_dependency_wait_gets_one_question \
   test_named_or_other_waits_get_no_question \
+  test_a_pause_without_a_turn_is_asked_once \
   test_first_sight_of_an_unnamed_wait_asks_with_pause_cadence \
   test_paused_bg_job_without_until_stays_silent_after_the_job_ends \
   test_paused_bg_job_until_timeout_rechecks_after_the_job_ends \

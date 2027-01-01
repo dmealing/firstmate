@@ -43,9 +43,11 @@
 #     and hold_bucket fields, plus hold_needs (decision, action, or null) and
 #     hold_options (a list of strings) and hold_option_consequences (a list
 #     parallel to hold_options, possibly empty), hold_needs_words (the options
-#     whose answer needs the captain's words) and hold_documents (a list of
+#     whose answer needs the captain's words), hold_goes_ahead (the follow-up
+#     jobs that go ahead without a yes, empty when there are none, or null when
+#     the hold does not say) and hold_documents (a list of
 #     `<type>:<label>=<source>` strings) read from the `Captain hold needs:`,
-#     `options:`, `consequences:`, and `documents:` body lines
+#     `options:`, `consequences:`, `goes ahead:`, and `documents:` body lines
 #     bin/fm-captain-hold.sh writes, plus hold_origin (the `origin:` line's task
 #     id, or null), hold_unrelated (true with a `topic: none` line),
 #     hold_note (the first other body line,
@@ -555,6 +557,7 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
              hold_options:[],
              hold_option_consequences:[],
              hold_needs_words:[],
+             hold_goes_ahead:null,
              blocked_by:cap($rest; ".*blocked-by:[[:space:]]*(?<v>[^[:space:])]+).*"),
              blocked_by_ids:blocked_by_ids($rest),
              blocked_reason:blocked_reason($rest),
@@ -620,6 +623,9 @@ backlog_json() (  # [<backlog-path>] - defaults to this home's $BACKLOG
           | .hold_needs_words = (([$current[] | cap(.; "^Captain hold needs words:[[:space:]]*(?<v>\\[.*\\])$")
                                | select(. != null)] | .[0]) as $words
               | [(try ($words // "[]" | fromjson) catch [])[]? | strings])
+          | .hold_goes_ahead = ([$current[] | cap(.; "^Captain hold goes ahead:[[:space:]]*(?<v>\\[.*\\])$")
+                               | select(. != null)] | .[0]
+              | if . == null then null else [(try fromjson catch [])[]? | strings] end)
           | .hold_documents = (([$current[] | cap(.; "^Captain hold documents:[[:space:]]*(?<v>\\[.*\\])$")
                                | select(. != null)] | .[0]) as $documents
               | if $documents == null then []

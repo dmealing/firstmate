@@ -74,11 +74,12 @@ Repeat and edge cases:
 - `--until` stores the captain's own deferral date through tasks-axi's date gate.
 - `defer <task-id> --until <date>` changes only that date on an open captain call, so its stamp, body, reason, and PR settlement policy stay.
 - `--needs decision|action`, repeatable `--option`, and `--recommend` record what the call asks of the captain on structured body lines beside the stamp; `bin/fm-captain-hold.sh --help` owns their format and repeat rules, and the [fleet snapshot](#fleet-snapshot-buckets) exposes them.
+- `--goes-ahead <job>` and `--no-follow-ups` record on an action what becomes of the follow-up work it lists, and the card says it in plain words; the script header owns the rule.
 - Repeatable `--document` attaches pictures or files the captain sees with the question, recorded on a `Captain hold documents:` body line; the script header owns the accepted forms.
 - `--unrelated` keeps the question off the card its origin's other questions share; the script header owns how it is recorded.
   A hold that names a picture file without attaching an image is refused.
-- With [Quarterdeck](quarterdeck.md) on, a new captain hold requires `--needs action`, or a decision with at least two `--option` values and a `--recommend` value, and refuses before writing anything otherwise, pointing at `pause` for paused or queued work that asks nothing of the captain.
-  Repeating an already-open captain hold keeps working without those flags, and older undeclared captain holds still publish.
+- With [Quarterdeck](quarterdeck.md) on, a new captain hold requires `--needs action` with a word on its follow-up jobs (`--goes-ahead`, `--option`, or `--no-follow-ups`), or a decision with at least two `--option` values and a `--recommend` value, and refuses before writing anything otherwise, pointing at `pause` for paused or queued work that asks nothing of the captain.
+  Repeating an already-open captain hold keeps working without those flags, except that new wording on an open action with no word on its follow-up jobs is refused, and older undeclared captain holds still publish.
 - With [Quarterdeck](quarterdeck.md) on, holding a task that is not already held for the captain but already records a captain resolution is refused, printing the newest recorded answer, unless `--new-question` says the question is genuinely new.
 - `--origin` resolves the backend origin identity before writing the hold-set stamp.
   The association lives on its own `Captain hold origin:` body line; [completion inventory checks](#recording-a-reviewed-inventory-complete) own how it is verified.

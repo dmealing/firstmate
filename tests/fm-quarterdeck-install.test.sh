@@ -309,7 +309,7 @@ test_open_backlog_hold_refuses() {
   new_home backlog
   tasks_in "$H" add ship-eleven "Ship $PR_BASE/11" --repo sample >/dev/null || fail "could not add the task"
   expect_clear "a task that is not a question" --check "$C11"
-  run_captain "$H" hold ship-eleven --reason "Is this wanted?" --needs action >/dev/null 2>"$H/err" \
+  run_captain "$H" hold ship-eleven --reason "Is this wanted?" --needs action --no-follow-ups >/dev/null 2>"$H/err" \
     || fail "could not hold the task: $(cat "$H/err")"
   expect_refused "an open question in the backlog" "open question ship-eleven" "$C11"
   pass "an open question in this home's backlog refuses even when the page does not list it"
