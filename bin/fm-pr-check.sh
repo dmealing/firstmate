@@ -73,8 +73,8 @@
 # (fm_dod_ready_note_url in bin/fm-dod-lib.sh) naming a supported PR URL, so
 # prose around the URL, a line saying the PR is not ready, and any later crew
 # line each leave nothing to record. The one later crew line read past is a
-# paused [wait=pr]: line whose every PR URL is that ready PR and that names it
-# at least once, such as review-parking (bin/fm-park.sh) after a ready report.
+# paused: line whose every PR URL is that ready PR and that names it at least
+# once, such as review-parking (bin/fm-park.sh) after a ready report.
 # Punctuation around a PR URL in that line and a #fragment after it are ignored.
 # A candidate is a task record that is not a
 # secondmate or scout and has no pr= line, has the reported pr= but no valid

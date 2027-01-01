@@ -544,7 +544,7 @@ fm_brief_bare_keyed_pause_line() {  # <file>
     body=$(fm_brief_heading_body "$file" "# Task")
   fi
   verb=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
-  wait_tags=${FM_CLASSIFY_WAIT_TAGS:-captain human check job validation review firstmate secondmate main dependency task pr external}
+  wait_tags=$FM_CLASSIFY_WAIT_TAGS
   printf '%s\n' "$body" | awk -v verb="$verb" -v tags="$wait_tags" '
     BEGIN {
       n = split(tags, arr, " ")
