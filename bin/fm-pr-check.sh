@@ -70,11 +70,13 @@
 # bin/fm-watch.sh runs it at the start of each check sweep. A task reports a PR
 # only when its newest crew-declared status line (last_crew_status_line in
 # bin/fm-classify-lib.sh) is a done: line in a ready shape
-# (fm_dod_ready_note_url in bin/fm-dod-lib.sh) naming a supported PR URL, so
+# (fm_dod_ready_note_url in bin/fm-classify-lib.sh) naming a supported PR URL, so
 # prose around the URL, a line saying the PR is not ready, and any later crew
 # line each leave nothing to record. The one later crew line read past is a
 # paused: line whose every PR URL is that ready PR and that names it at least
-# once, such as review-parking (bin/fm-park.sh) after a ready report.
+# once, such as review-parking (bin/fm-park.sh) after a ready report. A pause
+# naming its PR that the shared reader reads as done (status_ready_pr_done_line)
+# is a ready report too.
 # Punctuation around a PR URL in that line and a #fragment after it are ignored.
 # A candidate is a task record that is not a
 # secondmate or scout and has no pr= line, has the reported pr= but no valid
@@ -127,10 +129,14 @@ DEGRADED_WATCH_ENABLED=0
 . "$SCRIPT_DIR/fm-plan-checks-lib.sh"
 
 pr_check_reported_url() (  # <status-file>
-  local line url rest='' n wait word edge named words waits=()
+  local line url read_as rest='' n wait word named waits=()
   [ -f "$1" ] && [ ! -L "$1" ] || exit 1
-  line=$(last_crew_status_line "$1")
-  if [ "$(status_line_verb "$line")" = "${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}" ]; then
+  line=$(last_crew_status_line "$1" raw)
+  read_as=$(last_crew_status_line "$1")
+  if [ "$(status_line_verb "$read_as")" = "done" ] && [ "$read_as" != "$line" ]; then
+    waits=("$(status_line_note "$line")")
+    line=$read_as
+  elif [ "$(status_line_verb "$line")" = "${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}" ]; then
     rest=$(mktemp) || exit 1
     trap 'rm -f -- "$rest" "$rest.next"' EXIT
     cp -- "$1" "$rest" || exit 1
@@ -146,21 +152,15 @@ pr_check_reported_url() (  # <status-file>
   fm_pr_url_parse "$url" || exit 1
   url=$FM_PR_URL
   # A later wait keeps the ready report only when every PR it names is this one.
-  if [ -n "$rest" ]; then
+  if [ "${#waits[@]}" -gt 0 ]; then
     for wait in "${waits[@]}"; do
       [ -n "$wait" ] || exit 1
       named=0
-      read -r -a words <<< "$wait"
-      for word in "${words[@]}"; do
-        word=${word%%#*}
-        edge=${word%%[!\(\[\<\"\']*}
-        word=${word#"$edge"}
-        edge=${word##*[!.,\;:\!?\)\]\>\"\']}
-        word=${word%"$edge"}
+      while IFS= read -r word; do
         fm_pr_url_parse "$word" || continue
         [ "$FM_PR_URL" = "$url" ] || exit 1
         named=1
-      done
+      done <<< "$(status_note_url_words "$wait")"
       [ "$named" = 1 ] || exit 1
     done
   fi

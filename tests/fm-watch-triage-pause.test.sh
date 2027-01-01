@@ -2488,13 +2488,46 @@ test_bare_pause_with_ready_pr_is_done_and_not_asked() {
   unnamed_wait_poll "$dir"
   [ "$(questions_asked "$dir")" = 1 ] || fail "bare pause with draft PR was not asked once: $(questions_asked "$dir")"
 
-  # A merged/retired PR is NOT open: bare pause stays paused.
-  rm -f "$dir/data/until/contributions.json"
+  # A PR closed without merging is not ready.
+  jq -n --arg url "$pr" '{
+    schema: "fm-contributions.v1",
+    task: "until",
+    records: [{
+      url: $url, kind: "pr", error: null, retired: null,
+      observation: {state: "closed", draft: false}
+    }]
+  }' > "$dir/data/until/contributions.json"
   printf 'pr=%s\n' "$pr" >> "$dir/state/until.meta"
+  got=$(last_status_line "$dir/state/until.status")
+  assert_contains "$got" "paused [key=pr-ready]" "closed unmerged PR must not turn bare pause into done"
+
+  # A merged PR is still finished work: not on hold, not asked.
+  rm -f "$dir/data/until/contributions.json"
   printf 'fm-pr-poll-merge-notified-v1\ngithub\ngithub.com\nexample/sample\n42\n' > "$dir/state/until.pr-poll-merge-notified"
   got=$(last_status_line "$dir/state/until.status")
-  assert_contains "$got" "paused [key=pr-ready]" "merged PR must not turn bare pause into done"
+  assert_equals "done [at=200]: PR $pr" "$got" "merged PR turned finished work back into a pause"
+  assert_equals "" "$(status_declared_wait_line "$dir/state/until.status")" "merged PR put finished work on hold"
+  rm -f "$dir/state/until.inbox"/*.msg "$dir/state/until.inbox/.wait-asked"
+  unnamed_wait_poll "$dir"
+  [ "$(questions_asked "$dir")" = 0 ] || fail "worker with a merged PR was asked a question"
   rm -f "$dir/state/until.pr-poll-merge-notified"
+
+  # A pause that declares a time, or names another PR, keeps its words.
+  for wait_line in \
+    "paused [at=201]: waiting for the reviewer on $pr until 2099-01-02T10:00Z" \
+    'paused [at=201]: waiting on https://github.com/example/sample/pull/43'; do
+    rewrite_wait "$dir" "done [at=100]: PR $pr"$'\n'"$wait_line"
+    assert_equals "$wait_line" "$(last_status_line "$dir/state/until.status")" "pause was read as done: $wait_line"
+  done
+
+  # Without the URL, only a ready done line with no later work counts.
+  wait_line='paused [at=201]: waiting for the reviewer'
+  rewrite_wait "$dir" "$wait_line"
+  assert_equals "$wait_line" "$(last_status_line "$dir/state/until.status")" "pause with no URL and no done was read as done"
+  rewrite_wait "$dir" "done [at=100]: PR $pr"$'\n'"working: review fixes"$'\n'"$wait_line"
+  assert_equals "$wait_line" "$(last_status_line "$dir/state/until.status")" "pause after resumed work was read as done"
+  rewrite_wait "$dir" "done [at=100]: PR $pr"$'\n'"$wait_line"
+  assert_equals "done [at=201]: PR $pr" "$(last_status_line "$dir/state/until.status")" "pause after a ready done was not read as done"
 
   # Real waits (any known wait= tag, look=, captain-held, review-park) still stay paused even with a ready PR.
   for wait_line in \
@@ -2511,7 +2544,7 @@ test_bare_pause_with_ready_pr_is_done_and_not_asked() {
     got=$(last_status_line "$dir/state/until.status")
     assert_equals "$wait_line" "$got" "real wait was rewritten despite explicit tag: $wait_line"
   done
-  rewrite_wait "$dir" 'paused [key=pr-ready] [at=202]: parked on review'
+  rewrite_wait "$dir" "paused [key=pr-ready] [at=202]: parked on review of $pr"
   : > "$dir/state/until.review-park"
   got=$(last_status_line "$dir/state/until.status")
   assert_contains "$got" "paused [key=pr-ready]" "review-parked lane was rewritten to done"
@@ -2527,7 +2560,7 @@ test_bare_pause_with_ready_pr_is_done_and_not_asked() {
   got=$(last_status_line "$dir/state/until.status")
   assert_contains "$got" "paused [key=pr-ready]" "scout pause was rewritten to done"
 
-  pass "a bare pause on a ship with an open ready PR is handled as done without asking, while drafts, merged PRs, and real waits stay paused"
+  pass "a bare pause on a ship with an open ready PR is handled as done without asking, merged PRs included, while drafts, closed PRs, and real waits stay paused"
 }
 
 test_first_sight_of_an_unnamed_wait_asks_with_pause_cadence() {

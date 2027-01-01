@@ -54,7 +54,8 @@
 # The check tests that head, not whether some branch moved. In no-mistakes
 # mode the pre-validation `done: {summary}` is the pipeline handoff and is
 # not gated; only the later CI-ready `done: PR <url> checks green` is, or on a
-# Gerrit project the later `done: PR <change url> published for review`. The
+# Gerrit project the later `done: PR <change url> published for review`, or a
+# note that is only `PR <url>` (a pause read as done). The
 # named head is the worker copy's HEAD, except that a done naming the task's
 # recorded pr= passes when the forge holds that head: a forge-reported
 # pr_head= in no-mistakes mode, or a recorded merge
@@ -1105,7 +1106,8 @@ fm_dod_should_gate_ship_done() {  # <kind> <mode> <line>
   case "$2" in
     direct-PR|local-only) return 0 ;;
     no-mistakes|'')
-      fm_dod_note_reports_ci_ready "$note" || fm_dod_note_reports_published_change "$note" ;;
+      fm_dod_note_reports_ci_ready "$note" || fm_dod_note_reports_published_change "$note" \
+        || fm_dod_ready_note_url "$note" >/dev/null ;;
     *) return 1 ;;
   esac
 }
@@ -1119,20 +1121,6 @@ fm_dod_pr_url_from_done_note() {  # <note>
   esac
   url=${note#PR }
   url=${url%% *}
-  printf '%s\n' "$url"
-}
-
-# The URL of a note that is exactly a ready report (`PR <url>`, `PR <url> checks
-# green`, or Gerrit's `PR <url> published for review`), or empty. Anything else
-# around the URL is prose, so the caller claims no delivered PR from it.
-fm_dod_ready_note_url() {  # <note>
-  local url=$1
-  case "$url" in 'PR '*) url=${url#PR } ;; *) return 1 ;; esac
-  case "$url" in
-    *' checks green') url=${url% checks green} ;;
-    *' published for review') url=${url% published for review} ;;
-  esac
-  case "$url" in ''|*[[:space:]]*) return 1 ;; esac
   printf '%s\n' "$url"
 }
 

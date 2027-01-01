@@ -3143,10 +3143,9 @@ paused_recheck_silent() {  # <window> <statusf> <key> <declaration> <status-age>
 # <task>.inbox/.wait-asked holds that number so later polls stop here. A home
 # without the Plan has no `work-axi wait`, so its question shows the line itself.
 ask_unnamed_wait() {  # <task> <declared-wait-line>
-  local task=$1 meta="$STATE/$1.meta" kind before dir why work check ready_pr=''
+  local task=$1 meta="$STATE/$1.meta" kind before dir why work check
   local verb=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
   if status_wait_turn_is_unsaid "$2"; then
-    status_task_ready_pr "$STATE/$task.status" ready_pr && return 0
     why='whose turn it is'
   elif status_wait_is_unnamed "$2"; then
     why='what you wait for'
@@ -3168,7 +3167,7 @@ ask_unnamed_wait() {  # <task> <declared-wait-line>
     check="append \`$verb [wait=check] [at=<epoch>]: waiting for <short name of the check>\` to your status file"
   fi
   fm_task_inbox_write_idempotent "$STATE" "$task" "Your pause after line $before of your status file does not say $why, so the captain could read it as a question. Say it now, even when your instructions ordered this pause:
-  finished work, or an open, ready pull request (not merging is never a reason to pause): append \`done [at=<epoch>]: PR <url>\` instead (add \`checks green\` for no-mistakes; a scout names its report), and do not pause
+  finished work, or an open, ready pull request (not merging is never a reason to pause): append the \`done\` line your own instructions give for finished work instead (for example \`done [at=<epoch>]: PR <url>\`), and do not pause
   our own check, such as a second reading or firstmate's yes: $check
   other work: $work
   something outside: append \`$verb [wait=external] [at=<epoch>]: <what you wait for>\` to your status file
