@@ -333,8 +333,8 @@ fm_backlog_body_without_hold() {  # <text>
   printf '%s\n' "$1" | awk '
     NR == 1 { held = /^Captain hold set: / }
     held && !past && !NF { past = 1; next }
-    held && !past && /^(Captain hold (set|origin|needs|needs words|options|consequences|documents|topic|topic title)|Recommendation): / { next }
-    held && past && !begun && (!NF || /^Captain hold (needs|needs words|options|consequences|documents|topic|topic title): /) { next }
+    held && !past && /^(Captain hold (set|origin|needs|needs words|options|consequences|goes ahead|documents|topic|topic title)|Recommendation): / { next }
+    held && past && !begun && (!NF || /^Captain hold (needs|needs words|options|consequences|goes ahead|documents|topic|topic title): /) { next }
     { begun = 1; print }'
 }
 

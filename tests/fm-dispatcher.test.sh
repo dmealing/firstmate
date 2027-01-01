@@ -38,7 +38,7 @@ pass "a tagged line naming local files or pictures never keeps a question from b
 
 new_home separate-retry
 task alpha
-hold_action() { bash "$ROOT/bin/fm-captain-hold.sh" hold "$@" --needs action --repo demo >/dev/null || fail "setup hold failed"; }
+hold_action() { bash "$ROOT/bin/fm-captain-hold.sh" hold "$@" --needs action --no-follow-ups --repo demo >/dev/null || fail "setup hold failed"; }
 hold_action alpha --title 'Alpha' --reason 'approve alpha'
 hold_action other-call --title 'Other' --reason 'approve other' --origin alpha
 FM_STATE_OVERRIDE="$S" bash -c '. "$1/bin/fm-dispatcher-lib.sh"; fm_dispatch_news "$2" q1 "Which way?" "Which way?" "$3"' _ "$ROOT" "$S" \

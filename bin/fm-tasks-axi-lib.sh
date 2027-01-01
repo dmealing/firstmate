@@ -473,7 +473,7 @@ fm_tasks_axi_order_task_list() {  # <list-output> <queue-order-lines>
 fm_captain_hold_open_refusal() {  # <task-id> [<release-flag>]
   local id=$1 release=${2:-}
   printf 'task %s has an open captain hold or card; a captain question closes only by the captain'\''s answer or a recorded reconcile, nothing was changed.\n' "$id"
-  printf '  no longer held for the captain (card still up): first bin/fm-captain-hold.sh hold %s --reason "<question>" --needs action (or --needs decision --option "<A>" --option "<B>" --recommend "<A>"; add --new-question if it already records a resolution; reopen it first if closed)\n' "$id"
+  printf '  no longer held for the captain (card still up): first bin/fm-captain-hold.sh hold %s --reason "<question>" --needs action --no-follow-ups (or --goes-ahead "<job>" for each job that goes ahead, or --needs decision --option "<A>" --option "<B>" --recommend "<A>"; add --new-question if it already records a resolution; reopen it first if closed)\n' "$id"
   printf '  task closed while held: bin/fm-captain-hold.sh answer %s --decision-file <path> --source "<where>"\n' "$id"
   printf '  open hold, captain answered: bin/fm-captain-hold.sh answer %s --decision-file <path> --source "<where>"%s\n' \
     "$id" "${release:+ --release}"

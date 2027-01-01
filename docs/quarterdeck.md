@@ -68,7 +68,7 @@ The stamp names the call: an answer or park writes its resolution record before 
 | made row | Sent (`--made-row`) only when recording the hold is what added the backlog row, and only when the command offers it. Quarterdeck then treats the row as the question; without the mark the row stays a task. A row that was already there never gets it. |
 | body | The question, then a context block, described below. |
 
-The body leads with the hold reason, then a `Context` block built only from structured task fields, so the captain can see what the question is about without asking:
+The body leads with the hold reason and what becomes of the follow-up jobs of an action, then a `Context` block built only from structured task fields, so the captain can see what the question is about without asking:
 
 - `Estate:` the home label and the task's project.
 - `Task:` the task id and title.
@@ -105,7 +105,7 @@ The supervision cycle does this by itself once the installed page command offers
 `bin/fm-captain-hold.sh` calls `bin/fm-quarterdeck.sh` itself, so nothing depends on an agent remembering:
 
 - `hold` publishes the item after the hold is recorded.
-  With `config/quarterdeck` present, a new captain hold must declare what it asks before anything is written: a decision needs at least two `--option` values and `--recommend`, `--needs action` needs neither, and any local file under this home's `data/` named in the reason, options, consequences, or recommendation must be attached with `--document` (folders cannot be attached and are always refused).
+  With `config/quarterdeck` present, a new captain hold must declare what it asks before anything is written: a decision needs at least two `--option` values and `--recommend`, `--needs action` needs neither but says what becomes of its follow-up jobs (`--goes-ahead`, `--option`, or `--no-follow-ups`), and any local file under this home's `data/` named in the reason, options, consequences, or recommendation must be attached with `--document` (folders cannot be attached and are always refused).
   Put the question itself in `--reason`, and when there are several questions run `hold` once per question with its own task id, options, and recommendation, giving every question of one topic the same `--origin`.
   Repeating an already-open captain hold keeps working without those flags, and older undeclared captain holds stay on Quarterdeck; changing `--reason` on an open captain card records a replaced-question reconcile under the acting supervisor and closes the old card, while repeating the identical `--reason` adds no record.
   Paused or queued work that asks nothing of the captain uses `bin/fm-captain-hold.sh pause`, which holds it as `parked` and never raises a card.

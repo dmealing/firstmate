@@ -21,6 +21,39 @@ write_merge_marker() {  # <state> <id> <provider> <host> <path> <number>
   chmod 600 "$1/$2.pr-poll-merge-notified"
 }
 
+test_pause_read_as_done_keeps_the_named_head_check() {
+  local repo wt state line pr rc=0
+  repo="$TMP_ROOT/paused-repo"
+  wt="$TMP_ROOT/paused-wt"
+  state="$TMP_ROOT/paused-state"
+  pr='https://example.test/o/r/pull/12'
+  fm_git_worktree "$repo" "$wt" fm/paused
+  git -C "$wt" commit -q --allow-empty -m 'only in the disposable copy'
+  mkdir -p "$state"
+  printf 'kind=ship\nmode=no-mistakes\npr=%s\n' "$pr" > "$state/paused.meta"
+  printf 'paused: PR %s open and ready\n' "$pr" > "$state/paused.status"
+  line=$(last_status_line "$state/paused.status")
+  assert_equals "done: PR $pr" "$line" "the ready pause was not read as done"
+  accept_done ship no-mistakes "$wt" "$repo" "$line" "$state" paused "$state/paused.meta" >/dev/null || rc=$?
+  [ "$rc" -eq 1 ] || fail "unpushed commits were accepted as done through a pause (exit $rc)"
+  printf 'working: follow-ups\n' >> "$state/paused.status"
+  rc=0
+  accept_done ship no-mistakes "$wt" "$repo" "$line" "$state" paused "$state/paused.meta" >/dev/null || rc=$?
+  [ "$rc" -eq 1 ] || fail "a later status line let a pause-derived done skip the named-head check (exit $rc)"
+
+  # A worker-written `done: PR <url>` (without `checks green`) stays ungated in
+  # no-mistakes and empty mode, matching main; only a raw pause read as done
+  # triggers the extra named-head check.
+  printf 'done: PR %s\n' "$pr" > "$state/paused.status"
+  line=$(last_status_line "$state/paused.status")
+  assert_equals "done: PR $pr" "$line" "worker-written done line changed unexpectedly"
+  accept_done ship no-mistakes "$wt" "$repo" "$line" "$state" paused "$state/paused.meta" \
+    || fail "worker-written done: PR <url> in no-mistakes mode was unexpectedly gated"
+  accept_done ship '' "$wt" "$repo" "$line" "$state" paused "$state/paused.meta" \
+    || fail "worker-written done: PR <url> in empty mode was unexpectedly gated"
+  pass "a pause read as done is refused while its head is unpushed, while a worker-written done: PR <url> stays ungated"
+}
+
 test_scout_done_is_not_gated() {
   local repo wt
   repo="$TMP_ROOT/scout-repo"
@@ -701,6 +734,7 @@ test_promotion_asks_for_a_change_digest() {
   pass "promotion asks the promoted ship for a change digest"
 }
 
+test_pause_read_as_done_keeps_the_named_head_check
 test_scout_done_is_not_gated
 test_unpushed_ship_done_is_refused
 test_no_mistakes_prevalidation_done_is_not_gated

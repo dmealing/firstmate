@@ -2400,19 +2400,173 @@ test_named_or_other_waits_get_no_question() {
   for line in 'paused [wait=dependency] [at=1]: waiting for api-change (Change the API) until merged' \
     'paused [wait=dependency] [at=1]: waiting for the security review' \
     'paused: [wait=dependency] waiting for the security review' \
-    'paused [wait=job] [at=1]: tests' 'paused: the vendor reply'; do
+    'paused [wait=job] [at=1]: tests' 'paused [wait=check] [at=1]: waiting for the second reading' \
+    'paused [wait=external] [at=1]: the vendor reply' 'paused: [wait=captain] which colour' \
+    'paused [wait=pr] [at=1]: parked on review' 'paused [at=1] [look=shots]: the pictures'; do
     rewrite_wait "$dir" "$line"
     unnamed_wait_poll "$dir"
     [ "$(questions_asked "$dir")" = 0 ] || fail "asked about: $line"
   done
-  rewrite_wait "$dir" 'paused: [wait=dependency] waiting for '
-  rm "$dir/qd/config.json"
+  pass "a wait that says whose turn it is gets no question"
+}
+
+# The job's own instructions ordered this stop, so its words read as if the
+# captain owed a yes, while a check of our own is what it waits for.
+test_a_pause_without_a_turn_is_asked_once() {
+  local dir line note
+  line=$(printf 'working: started\npaused [key=wording] [at=%s]: four changes need a yes before I go on' "$(date +%s)")
+  dir=$(unnamed_wait_case turnless "$line")
   unnamed_wait_poll "$dir"
-  [ "$(questions_asked "$dir")" = 0 ] || fail "a home without the Plan asked a question"
-  jq -n --arg home "Main=$dir" '{fleetHomes: [$home]}' > "$dir/qd/config.json"
+  [ "$(questions_asked "$dir")" = 1 ] || fail "a pause without a turn did not get exactly one question: $(questions_asked "$dir")"
+  note="$dir/state/until.inbox/001.msg"
+  assert_grep 'whose turn it is' "$note" "the question does not ask whose turn it is"
+  assert_grep 'work-axi wait until --for "<short name of the check>"' "$note" "the question does not show how to name our own check"
+  assert_grep 'even when your instructions ordered this pause' "$note" "the question leaves an ordered pause out"
+  assert_grep 'done [at=<epoch>]: PR <url>' "$note" "the question does not offer done for finished work"
   unnamed_wait_poll "$dir"
-  [ "$(questions_asked "$dir")" = 1 ] || fail "the same bare wait was not asked about in a home with the Plan"
-  pass "a named wait, another kind of wait, and a home without the Plan get no question"
+  [ "$(questions_asked "$dir")" = 1 ] || fail "the same pause was asked about again"
+  # Without the Plan there is no work-axi, so the question shows the line itself.
+  rm "$dir/qd/config.json" "$dir/state/until.inbox/.wait-asked" "$note"
+  unnamed_wait_poll "$dir"
+  [ "$(questions_asked "$dir")" = 1 ] || fail "a home without the Plan did not ask"
+  note=$(find "$dir/state/until.inbox" -maxdepth 1 -name '*.msg')
+  assert_grep 'paused [wait=check]' "$note" "the question does not show the line to write"
+  ! grep -q 'work-axi' "$note" || fail "a home without the Plan was told to use work-axi"
+  pass "a pause that does not say whose turn it is gets one question, also in a home without the Plan"
+}
+
+test_bare_pause_with_ready_pr_is_done_and_not_asked() {
+  local dir pr line got record rc=0
+  pr='https://github.com/example/sample/pull/42'
+  line=$(printf 'working [at=100]: started\npaused [key=pr-ready] [at=200]: PR %s open and ready, not merging per brief' "$pr")
+  dir=$(unnamed_wait_case ready-pr-meta "$line")
+  printf 'pr=%s\n' "$pr" >> "$dir/state/until.meta"
+
+  # Status readers turn the bare pause into done with the recorded PR.
+  got=$(last_status_line "$dir/state/until.status")
+  assert_equals "done [at=200]: PR $pr" "$got" "last_status_line did not turn bare pause with recorded PR into done"
+  got=$(last_crew_status_line "$dir/state/until.status")
+  assert_equals "done [at=200]: PR $pr" "$got" "last_crew_status_line did not turn bare pause with recorded PR into done"
+  got=$(status_declared_wait_line "$dir/state/until.status")
+  assert_equals "" "$got" "status_declared_wait_line treated a ready-PR bare pause as a declared wait"
+  record=$(status_span_first_actionable_record "$dir/state/until.status" 0) || rc=$?
+  [ "$rc" -eq 0 ] || fail "status_span_first_actionable_record did not treat ready-PR bare pause as actionable (rc=$rc)"
+  assert_contains "$record" "done [at=200]: PR $pr" "actionable span did not report done with the PR"
+  stale_is_terminal 'test:fm-until' "$dir/state" || fail "stale_is_terminal did not treat ready-PR bare pause as terminal"
+
+  # Watcher poll does not ask the worker anything.
+  unnamed_wait_poll "$dir"
+  [ "$(questions_asked "$dir")" = 0 ] || fail "worker with ready PR was asked a question"
+
+  # Same when meta has no pr= yet, only contributions.json observes open non-draft PR.
+  grep -v '^pr=' "$dir/state/until.meta" > "$dir/state/until.meta.tmp" && mv "$dir/state/until.meta.tmp" "$dir/state/until.meta"
+  mkdir -p "$dir/data/until"
+  jq -n --arg url "$pr" '{
+    schema: "fm-contributions.v1",
+    task: "until",
+    records: [{
+      url: $url, kind: "pr", error: null, retired: null,
+      observation: {state: "open", draft: false}
+    }]
+  }' > "$dir/data/until/contributions.json"
+  got=$(last_status_line "$dir/state/until.status")
+  assert_equals "done [at=200]: PR $pr" "$got" "contributions.json open ready PR did not turn bare pause into done"
+  unnamed_wait_poll "$dir"
+  [ "$(questions_asked "$dir")" = 0 ] || fail "worker with contributions.json open ready PR was asked a question"
+
+  # A draft PR is NOT ready: bare pause stays paused and gets asked once.
+  jq -n --arg url "$pr" '{
+    schema: "fm-contributions.v1",
+    task: "until",
+    records: [{
+      url: $url, kind: "pr", error: null, retired: null,
+      observation: {state: "open", draft: true}
+    }]
+  }' > "$dir/data/until/contributions.json"
+  got=$(last_status_line "$dir/state/until.status")
+  assert_contains "$got" "paused [key=pr-ready]" "draft PR must not turn bare pause into done"
+  unnamed_wait_poll "$dir"
+  [ "$(questions_asked "$dir")" = 1 ] || fail "bare pause with draft PR was not asked once: $(questions_asked "$dir")"
+
+  # A PR closed without merging is not ready.
+  jq -n --arg url "$pr" '{
+    schema: "fm-contributions.v1",
+    task: "until",
+    records: [{
+      url: $url, kind: "pr", error: null, retired: null,
+      observation: {state: "closed", draft: false}
+    }]
+  }' > "$dir/data/until/contributions.json"
+  printf 'pr=%s\n' "$pr" >> "$dir/state/until.meta"
+  got=$(last_status_line "$dir/state/until.status")
+  assert_contains "$got" "paused [key=pr-ready]" "closed unmerged PR must not turn bare pause into done"
+
+  # A merged PR is still finished work for a pause written before the merge.
+  rm -f "$dir/data/until/contributions.json"
+  printf 'fm-pr-poll-merge-notified-v1\ngithub\ngithub.com\nexample/sample\n42\n' > "$dir/state/until.pr-poll-merge-notified"
+  got=$(last_status_line "$dir/state/until.status")
+  assert_equals "done [at=200]: PR $pr" "$got" "merged PR turned finished work back into a pause"
+  assert_equals "" "$(status_declared_wait_line "$dir/state/until.status")" "merged PR put finished work on hold"
+  rm -f "$dir/state/until.inbox"/*.msg "$dir/state/until.inbox/.wait-asked"
+  unnamed_wait_poll "$dir"
+  [ "$(questions_asked "$dir")" = 0 ] || fail "worker with a merged PR was asked a question"
+  # A pause written AFTER the merge (for example waiting for a post-merge deploy
+  # window) must stay paused rather than being rewritten for the merged PR.
+  local post_pause='paused [at=4000000000]: waiting for deploy window'
+  rewrite_wait "$dir" "done [at=100]: PR $pr checks green"$'\n'"$post_pause"
+  assert_equals "$post_pause" "$(last_status_line "$dir/state/until.status")" \
+    "post-merge pause was rewritten to done for the already-merged PR"
+  rm -f "$dir/state/until.pr-poll-merge-notified"
+
+  # A pause that declares a time, or names another PR, keeps its words.
+  for wait_line in \
+    "paused [at=201]: waiting for the reviewer on $pr until 2099-01-02T10:00Z" \
+    'paused [at=201]: waiting on https://github.com/example/sample/pull/43'; do
+    rewrite_wait "$dir" "done [at=100]: PR $pr"$'\n'"$wait_line"
+    assert_equals "$wait_line" "$(last_status_line "$dir/state/until.status")" "pause was read as done: $wait_line"
+  done
+
+  # Without the URL, only a ready done line with no later work counts.
+  wait_line='paused [at=201]: waiting for the reviewer'
+  rewrite_wait "$dir" "$wait_line"
+  assert_equals "$wait_line" "$(last_status_line "$dir/state/until.status")" "pause with no URL and no done was read as done"
+  rewrite_wait "$dir" "done [at=100]: PR $pr"$'\n'"working: review fixes"$'\n'"$wait_line"
+  assert_equals "$wait_line" "$(last_status_line "$dir/state/until.status")" "pause after resumed work was read as done"
+  rewrite_wait "$dir" "done [at=100]: PR $pr"$'\n'"$wait_line"
+  assert_equals "done [at=201]: PR $pr" "$(last_status_line "$dir/state/until.status")" "pause after a ready done was not read as done"
+
+  # Real waits (any known wait= tag, look=, captain-held, review-park) still stay paused even with a ready PR.
+  for wait_line in \
+    'paused [wait=job] [at=201]: running tests' \
+    'paused [wait=validation] [at=201]: pipeline running' \
+    'paused [wait=captain] [at=201]: waiting on card' \
+    'paused [wait=check] [at=201]: second reading' \
+    'paused [wait=dependency] [at=201]: waiting for api' \
+    'paused [wait=external] [at=201]: vendor reply' \
+    'paused [wait=pr] [at=201]: parked on review' \
+    'paused [at=201] [look=shots]: pictures ready' \
+    'captain-held [key=k] [at=201]: held for captain'; do
+    rewrite_wait "$dir" "$wait_line"
+    got=$(last_status_line "$dir/state/until.status")
+    assert_equals "$wait_line" "$got" "real wait was rewritten despite explicit tag: $wait_line"
+  done
+  rewrite_wait "$dir" "paused [key=pr-ready] [at=202]: parked on review of $pr"
+  : > "$dir/state/until.review-park"
+  got=$(last_status_line "$dir/state/until.status")
+  assert_contains "$got" "paused [key=pr-ready]" "review-parked lane was rewritten to done"
+  rm -f "$dir/state/until.review-park"
+
+  # Secondmates and scouts never deliver PRs.
+  awk '{ sub(/^kind=ship$/, "kind=secondmate"); print }' "$dir/state/until.meta" > "$dir/state/until.meta.tmp" \
+    && mv "$dir/state/until.meta.tmp" "$dir/state/until.meta"
+  got=$(last_status_line "$dir/state/until.status")
+  assert_contains "$got" "paused [key=pr-ready]" "secondmate pause was rewritten to done"
+  awk '{ sub(/^kind=secondmate$/, "kind=scout"); print }' "$dir/state/until.meta" > "$dir/state/until.meta.tmp" \
+    && mv "$dir/state/until.meta.tmp" "$dir/state/until.meta"
+  got=$(last_status_line "$dir/state/until.status")
+  assert_contains "$got" "paused [key=pr-ready]" "scout pause was rewritten to done"
+
+  pass "a bare pause on a ship with an open ready PR is handled as done without asking, merged PRs included, while drafts, closed PRs, and real waits stay paused"
 }
 
 test_first_sight_of_an_unnamed_wait_asks_with_pause_cadence() {
@@ -2968,6 +3122,8 @@ fm_test_run \
   test_silent_recheck_flag_on_wakes_when_declared_time_is_due \
   test_unnamed_dependency_wait_gets_one_question \
   test_named_or_other_waits_get_no_question \
+  test_a_pause_without_a_turn_is_asked_once \
+  test_bare_pause_with_ready_pr_is_done_and_not_asked \
   test_first_sight_of_an_unnamed_wait_asks_with_pause_cadence \
   test_paused_bg_job_without_until_stays_silent_after_the_job_ends \
   test_paused_bg_job_until_timeout_rechecks_after_the_job_ends \

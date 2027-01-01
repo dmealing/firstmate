@@ -3671,8 +3671,14 @@ EOF
       continue
     fi
     last_event=$FM_WAKE_EVENT_LINE
+    if declare -F status_ready_pr_done_line >/dev/null 2>&1; then
+      status_ready_pr_done_line "$path" "$last_event" last_event || true
+    fi
     while IFS= read -r event_line || [ -n "$event_line" ]; do
       [ -n "$event_line" ] || continue
+      if declare -F status_ready_pr_done_line >/dev/null 2>&1; then
+        status_ready_pr_done_line "$path" "$event_line" event_line || true
+      fi
       event_line=$(printf '%s' "$event_line" | LC_ALL=C tr '\t\r' '  ')
       prefix="wake annotation: latest wake-EVENT observed at drain, not current state"
       if [ "$event_line" != "$last_event" ]; then

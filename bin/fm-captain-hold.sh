@@ -23,6 +23,7 @@
 #   fm-captain-hold.sh hold <task-id> --reason <reason> \
 #     [--title <title>] [--repo <repo>] [--origin <origin-id>] [--until YYYY-MM-DD] \
 #     [--needs decision|action] [--option <text>]... [--needs-words <choice>]... [--recommend <text>] [--new-question] \
+#     [--goes-ahead <job>]... [--no-follow-ups] \
 #     [--document <type>:<label>=<path-or-url>]... [--separate-question] [--topic <slug>] [--topic-title <title>] [--unrelated] [--check]
 #   fm-captain-hold.sh mask   (text on stdin; unattachable local paths and pictures replaced)
 #   fm-captain-hold.sh ready <task-id>
@@ -84,7 +85,13 @@
 # context. Each repeatable `--needs-words` names one <choice> whose answer needs
 # the captain's own words, on a `Captain hold needs words:` JSON array that
 # Quarterdeck gets as the option's `needsWords` mark; without it a repeated hold
-# keeps the marks whose choice is still offered. These lines sit in
+# keeps the marks whose choice is still offered. A card that asks for an action,
+# such as a look at a finished result, says what becomes of the follow-up work it
+# lists. Each repeatable `--goes-ahead` names one follow-up job that goes ahead
+# without the captain's yes (at most 10, each one line of at most 200 bytes), and
+# `--no-follow-ups` says there are none; either is a JSON array on a `Captain hold
+# goes ahead:` body line, and the card says it in plain words. A job that does
+# need the yes is offered as an `--option` instead. These lines sit in
 # the hold's leading header, before any resolution record, which is the only
 # place bin/fm-fleet-snapshot.sh reads them; no prose is matched to guess them.
 # Each repeatable `--document` attaches something the captain should see with the
@@ -104,12 +111,15 @@
 # `--recommend` records one `Recommendation: <text>` line in the same header,
 # replacing any the current question already carries; without it that line stays.
 # `ready` succeeds only for an open captain hold that can be put to the captain
-# as it stands: an action, or a decision with at least two options and a
+# as it stands: an action (an older one that does not say what becomes of its
+# follow-up work still counts), or a decision with at least two options and a
 # recommendation. It names what is missing and changes nothing.
 # With config/quarterdeck present, a new
 # captain hold is checked before writing anything: an action needs `--needs
-# action`; a decision must declare what it asks and pass the same `ready` check
-# (at least two `--option` values and a `--recommend`); and any existing local
+# action` and a word on its follow-up jobs (`--goes-ahead`, `--option`, or
+# `--no-follow-ups`), as does new wording on an open action that has none; a
+# decision must declare what it asks and pass the same `ready` check (at least two
+# `--option` values and a `--recommend`); and any existing local
 # file or folder under this home's `data/` named in the reason, options,
 # consequences, or recommendation is refused unless that file is attached with
 # `--document` (folders cannot be attached and are always refused). Put the
@@ -1877,19 +1887,27 @@ hold_shape_missing() {  # <needs> <options-json> <recommend>
   printf '%s' "$missing"
 }
 
+# The same check for an action that is about to be put to the captain: it says
+# what becomes of its follow-up work, or the captain cannot tell a look from a yes.
+# The reason's wording is never searched for jobs.
+follow_ups_missing() {  # <needs> <options-json> <goes-ahead-json>
+  [ "$1" = action ] && [ -z "$3" ] && ! jq -e 'length > 0' <<<"${2:-[]}" >/dev/null 2>&1 || return 0
+  printf '%s' "a word on its follow-up jobs: --goes-ahead '<job>' for each one that goes ahead without the captain's yes, --option '<do the job> => <consequence>' for a yes as a button, or --no-follow-ups when there are none"
+}
+
 hold_guidance_example() {  # <task-id>
   printf "Put the question itself in --reason, attach any local file with --document '<type>:<label>=<path>', and when there are several questions run hold once per question with its own task id, options, and recommendation, giving every question of one topic the same --origin so they share one card. Example: bin/fm-captain-hold.sh hold %s --title '<title>' --reason '<question>' --option '<choice> => <consequence>' --option '<choice> => <consequence>' --recommend '<choice>' --origin <origin-id>" "$1"
 }
 
 # Refuse a new captain hold under Quarterdeck when it does not declare what it
 # asks or fails the shared `ready` check (decisions need >= 2 options and a
-# recommendation; --needs action is unchanged).
-refuse_new_hold_shape() {  # <task-id> <needs> <options-given> <options-json> <recommend>
-  local id=$1 needs=$2 options_given=$3 options_json=$4 recommend=$5 missing
+# recommendation; an action says what becomes of its follow-up work).
+refuse_new_hold_shape() {  # <task-id> <needs> <options-given> <options-json> <recommend> <goes-ahead-json>
+  local id=$1 needs=$2 options_given=$3 options_json=$4 recommend=$5 goes_ahead_json=$6 missing
   if [ -z "$needs" ] && [ "$options_given" = 0 ]; then
-    fail "new captain hold on $id must declare what it asks (--needs decision|action: --needs action, or a decision with at least two --option values and a --recommend value); to pause work that asks nothing of the captain, use: fm-captain-hold.sh pause $id --reason ... --until YYYY-MM-DD. $(hold_guidance_example "$id")"
+    fail "new captain hold on $id must declare what it asks (--needs decision|action: --needs action with a word on its follow-up jobs, or a decision with at least two --option values and a --recommend value); to pause work that asks nothing of the captain, use: fm-captain-hold.sh pause $id --reason ... --until YYYY-MM-DD. $(hold_guidance_example "$id")"
   fi
-  missing=$(hold_shape_missing "$needs" "$options_json" "$recommend")
+  missing=$(hold_shape_missing "$needs" "$options_json" "$recommend")$(follow_ups_missing "$needs" "$options_json" "$goes_ahead_json")
   [ -z "$missing" ] || fail "new captain hold on $id needs $missing. $(hold_guidance_example "$id")"
 }
 
@@ -2111,9 +2129,9 @@ command_hold() {
   local existing_stored_reason='' existing_reason='' existing_until='' prior_occ='' replaced_text='' kept_origin=''
   local replied=0 needs='' new_question=0 options_given=0 options_json='' consequences_json='' option recorded recommend=''
   local documents_json='' kept_documents='' document pictures='' all_text='' separate=0 topic='' topic_title='' unrelated=0 check=0 header replaced=''
-  local one_card=0 needs_words_json='' publish_rc=0 earlier_line=''
+  local one_card=0 needs_words_json='' goes_ahead_json='' no_follow_ups=0 follow_up missing publish_rc=0 earlier_line=''
   local -a row_mark=()
-  local -a options=() documents=() needs_words=() asked=("$@")
+  local -a options=() documents=() needs_words=() goes_ahead=() asked=("$@")
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -2126,6 +2144,8 @@ command_hold() {
       --needs) shift; needs=${1:-} ;;
       --option) shift; options+=("${1:-}"); options_given=1 ;;
       --needs-words) shift; needs_words+=("${1:-}") ;;
+      --goes-ahead) shift; goes_ahead+=("${1:-}") ;;
+      --no-follow-ups) no_follow_ups=1 ;;
       --document) shift; documents+=("${1:-}") ;;
       --recommend)
         shift
@@ -2167,7 +2187,7 @@ command_hold() {
       documents_json=$(jq -c --arg d "$document" '. + [$d]' <<<"${documents_json:-[]}") || fail "could not encode the hold documents"
     done
   fi
-  all_text=$(printf '%s\n' "$reason" "$recommend" "${options[@]+"${options[@]}"}")
+  all_text=$(printf '%s\n' "$reason" "$recommend" "${options[@]+"${options[@]}"}" "${goes_ahead[@]+"${goes_ahead[@]}"}")
   pictures=$(local_pictures "$all_text")
   case "$needs" in
     ''|decision|action) : ;;
@@ -2194,6 +2214,18 @@ command_hold() {
     jq -e --argjson o "${options_json:-[]}" 'all(. as $w | $o | index([$w]))' <<<"$needs_words_json" >/dev/null \
       || fail "each --needs-words must name a choice given with --option"
   fi
+  if [ "${#goes_ahead[@]}" -gt 0 ] || [ "$no_follow_ups" = 1 ]; then
+    [ "$needs" != decision ] || fail "--goes-ahead and --no-follow-ups belong to --needs action"
+    [ "${#goes_ahead[@]}" -eq 0 ] || [ "$no_follow_ups" = 0 ] || fail "--goes-ahead cannot be combined with --no-follow-ups"
+    [ "${#goes_ahead[@]}" -le 10 ] || fail "at most 10 --goes-ahead values are allowed"
+    for follow_up in "${goes_ahead[@]+"${goes_ahead[@]}"}"; do
+      validate_one_line goes-ahead "$follow_up"
+      ! is_blank "$follow_up" || fail "--goes-ahead must name a job"
+      [ "$(printf '%s' "$follow_up" | LC_ALL=C wc -c | tr -d ' ')" -le 200 ] \
+        || fail "a --goes-ahead must be at most 200 bytes: $follow_up"
+    done
+    goes_ahead_json=$(jq -cn '$ARGS.positional' --args "${goes_ahead[@]+"${goes_ahead[@]}"}") || fail "could not encode --goes-ahead"
+  fi
   # bin/fm-hold-reason-lib.sh owns the storage constraint and reversible encoding.
   stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
   if [ -n "$origin" ]; then
@@ -2213,7 +2245,7 @@ command_hold() {
   if [ "$check" = 1 ]; then
     refuse_unattached_pictures "$pictures" "$documents_json" '' "${asked[@]}"
     if quarterdeck_enabled; then
-      refuse_new_hold_shape "$id" "$needs" "$options_given" "$options_json" "$recommend"
+      refuse_new_hold_shape "$id" "$needs" "$options_given" "$options_json" "$recommend" "$goes_ahead_json"
       refuse_unattached_data_paths "$id" "$all_text" "$documents_json" ''
     fi
     return 0
@@ -2247,6 +2279,15 @@ command_hold() {
       # A repeated hold keeps the words and documents it does not replace.
       header=$(decode_shown_value "$(show_field "$show" body)" \
         | awk '/^Resolution recorded by fm-(captain|decision)-hold[.]$/ { exit } { print }')
+      [ -z "$goes_ahead_json" ] || [ -n "$needs" ] || ! grep -qx 'Captain hold needs: decision' <<<"$header" \
+        || fail "--goes-ahead and --no-follow-ups belong to --needs action, and $id asks for a decision"
+      # New words on an open action are a new card, which says it too.
+      if [ "$existing_reason" != "$reason" ] && quarterdeck_enabled; then
+        missing=$(follow_ups_missing "${needs:-$(sed -n 's/^Captain hold needs: //p' <<<"$header" | head -1)}" \
+          "${options_json:-$(sed -n 's/^Captain hold options: //p' <<<"$header" | head -1)}" \
+          "${goes_ahead_json:-$(sed -n 's/^Captain hold goes ahead: //p' <<<"$header" | head -1)}")
+        [ -z "$missing" ] || fail "new words on the captain hold $id need $missing"
+      fi
       [ -n "$documents_json" ] || kept_documents=$(sed -n 's/^Captain hold documents: //p' <<<"$header" | head -1)
       [ "$options_given" = 1 ] || pictures="$pictures
 $(local_pictures "$(sed -nE 's/^Captain hold (options|consequences): //p' <<<"$header")")"
@@ -2262,7 +2303,7 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
       fail "task $id already records a captain resolution (mode $(recorded_resolution_mode "$(show_field "$show" body)" || printf unknown)): ${recorded:-no answer text}; pass --new-question to ask a genuinely new question"
     fi
     if [ "$existing_hold_kind" != captain ] && quarterdeck_enabled; then
-      refuse_new_hold_shape "$id" "$needs" "$options_given" "$options_json" "$recommend"
+      refuse_new_hold_shape "$id" "$needs" "$options_given" "$options_json" "$recommend" "$goes_ahead_json"
       refuse_unattached_data_paths "$id" "$all_text" "$documents_json" ''
     fi
     if [ "$preserve_hold_set" = 0 ] || [ "$existing_reason" != "$reason" ]; then
@@ -2276,7 +2317,7 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
     refuse_unattached_pictures "$pictures" "$documents_json" '' "${asked[@]}"
     [ "$one_card" = 0 ] || refuse_same_origin "$origin" "$id"
     if quarterdeck_enabled; then
-      refuse_new_hold_shape "$id" "$needs" "$options_given" "$options_json" "$recommend"
+      refuse_new_hold_shape "$id" "$needs" "$options_given" "$options_json" "$recommend" "$goes_ahead_json"
       refuse_unattached_data_paths "$id" "$all_text" "$documents_json" ''
     fi
     refuse_unapplied_answer "$id"
@@ -2394,6 +2435,7 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
     [ -n "$topic" ] || topic=$(sed -n 's/^Captain hold topic: //p' <<<"$header" | head -1)
     [ "$topic" = none ] || [ -n "$topic_title" ] || topic_title=$(sed -n 's/^Captain hold topic title: //p' <<<"$header" | head -1)
     [ -n "$needs_words_json" ] || needs_words_json=$(sed -n 's/^Captain hold needs words: //p' <<<"$header" | head -1)
+    [ -n "$goes_ahead_json" ] || [ "$needs" = decision ] || goes_ahead_json=$(sed -n 's/^Captain hold goes ahead: //p' <<<"$header" | head -1)
     if [ "$options_given" = 0 ]; then
       options_json=$(sed -n 's/^Captain hold options: //p' <<<"$header" | head -1)
       consequences_json=$(sed -n 's/^Captain hold consequences: //p' <<<"$header" | head -1)
@@ -2402,7 +2444,7 @@ $(local_pictures "$(sed -n 's/^Recommendation: //p' <<<"$header")")"
     [ -n "$recommend" ] || recommend=$(sed -n 's/^Recommendation: //p' <<<"$header" | head -1)
   fi
   write_hold_shape "$id" "$(show_field "$show" body)" "$needs" "$options_given" "$options_json" \
-    "$consequences_json" "$preserve_hold_set" "$recommend" "$documents_json" "$topic" "$topic_title" "$needs_words_json" || exit $?
+    "$consequences_json" "$preserve_hold_set" "$recommend" "$documents_json" "$topic" "$topic_title" "$needs_words_json" "$goes_ahead_json" || exit $?
   if quarterdeck_enabled; then
     publish_rc=0
     earlier_line=$(waiting_question_line "$id")
@@ -2491,8 +2533,8 @@ newest_recorded_answer() {  # <shown-body>
 # and an earlier lifecycle's values further down are never read or rewritten.
 # With <keep> 1 a value not passed keeps what the current hold records; with 0
 # (a new hold lifecycle) every value not passed is dropped.
-write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0-or-1> <options-json> <consequences-json> <keep-0-or-1> <recommendation-or-empty> <documents-json-or-empty> <topic-or-empty> [<topic-title-or-empty>] [<needs-words-json-or-empty>]
-  local id=$1 body=$2 needs=$3 options_given=$4 options_json=$5 consequences_json=$6 keep=$7 recommend=$8 documents_json=$9 topic=${10} topic_title=${11:-} words=${12:-} old_words current rest header middle
+write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0-or-1> <options-json> <consequences-json> <keep-0-or-1> <recommendation-or-empty> <documents-json-or-empty> <topic-or-empty> [<topic-title-or-empty>] [<needs-words-json-or-empty>] [<goes-ahead-json-or-empty>]
+  local id=$1 body=$2 needs=$3 options_given=$4 options_json=$5 consequences_json=$6 keep=$7 recommend=$8 documents_json=$9 topic=${10} topic_title=${11:-} words=${12:-} goes=${13:-} old_goes old_words current rest header middle
   local old_needs old_options old_consequences old_documents old_topic old_topic_title new_body tmp record_re='^Resolution recorded by fm-(captain|decision)-hold[.]$'
   body=$(decode_shown_value "$body") \
     || fail "could not decode the existing body for $id"
@@ -2507,8 +2549,10 @@ write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0
   old_topic=$(printf '%s\n' "$current" | sed -n 's/^Captain hold topic: //p' | head -1)
   old_topic_title=$(printf '%s\n' "$current" | sed -n 's/^Captain hold topic title: //p' | head -1)
   old_words=$(printf '%s\n' "$current" | sed -n 's/^Captain hold needs words: //p' | head -1)
+  old_goes=$(printf '%s\n' "$current" | sed -n 's/^Captain hold goes ahead: //p' | head -1)
   if [ "$keep" = 1 ]; then
     [ -n "$needs" ] || needs=$old_needs
+    [ -n "$goes" ] || [ "$needs" = decision ] || goes=$old_goes
     [ -n "$documents_json" ] || documents_json=$old_documents
     [ -n "$topic" ] || topic=$old_topic
     [ "$topic" = none ] || [ -n "$topic_title" ] || topic_title=$old_topic_title
@@ -2524,11 +2568,11 @@ write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0
   [ -z "$recommend" ] \
     || [ "$recommend" != "$(printf '%s\n' "$current" | sed -n 's/^Recommendation: //p' | head -1)" ] \
     || recommend=
-  [ "$needs" != "$old_needs" ] || [ "$options_json" != "$old_options" ] || [ "$words" != "$old_words" ] \
+  [ "$needs" != "$old_needs" ] || [ "$options_json" != "$old_options" ] || [ "$words" != "$old_words" ] || [ "$goes" != "$old_goes" ] \
     || [ "$consequences_json" != "$old_consequences" ] || [ "$documents_json" != "$old_documents" ] \
     || [ "$topic" != "$old_topic" ] || [ "$topic_title" != "$old_topic_title" ] || [ -n "$recommend" ] || return 0
   [ -z "$recommend" ] || current=$(printf '%s\n' "$current" | awk '!/^Recommendation: /')
-  current=$(printf '%s\n' "$current" | awk '!/^Captain hold (needs|needs words|options|consequences|documents|topic|topic title): /')
+  current=$(printf '%s\n' "$current" | awk '!/^Captain hold (needs|needs words|options|consequences|goes ahead|documents|topic|topic title): /')
   header=$(printf '%s\n' "$current" | awk '!NF { exit } { print }')
   middle=$(printf '%s\n' "$current" | awk 'started { print; next } !NF { started = 1 }' \
     | awk 'NF || begun { begun = 1; print }')
@@ -2538,6 +2582,7 @@ write_hold_shape() {  # <task-id> <shown-body> <needs-or-empty> <options-given-0
   [ -z "$consequences_json" ] \
     || new_body=$(printf '%s\nCaptain hold consequences: %s' "$new_body" "$consequences_json")
   [ -z "$words" ] || new_body=$(printf '%s\nCaptain hold needs words: %s' "$new_body" "$words")
+  [ -z "$goes" ] || new_body=$(printf '%s\nCaptain hold goes ahead: %s' "$new_body" "$goes")
   [ -z "$documents_json" ] || new_body=$(printf '%s\nCaptain hold documents: %s' "$new_body" "$documents_json")
   [ -z "$topic" ] || new_body=$(printf '%s\nCaptain hold topic: %s' "$new_body" "$topic")
   [ -z "$topic_title" ] || new_body=$(printf '%s\nCaptain hold topic title: %s' "$new_body" "$topic_title")
@@ -2926,7 +2971,7 @@ command_reopen() {
   local comment=0 until='' note_lead='Captain overruled supervisor close'
   local words digest show state kind hold_kind stored_reason plain_reason decoded res_count occurrence
   local saved_reason saved_until
-  local above below header note_key above_other existing_stamp orig_origin orig_needs orig_options orig_consequences orig_documents orig_topic orig_topic_title orig_recommend orig_words
+  local above below header note_key above_other existing_stamp orig_origin orig_needs orig_options orig_consequences orig_documents orig_topic orig_topic_title orig_recommend orig_words orig_goes_ahead
   local key_meta='' key_task='' key_occ='' key_number='' key_stamp='' newest_mode='' resume=0
   local first_line rest_lines note_block new_body tmp record_re='^Resolution recorded by fm-(captain|decision)-hold[.]$'
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
@@ -3157,12 +3202,13 @@ command_reopen() {
     orig_options=$(printf '%s\n' "$header" | sed -n 's/^Captain hold options: //p' | head -1)
     orig_consequences=$(printf '%s\n' "$header" | sed -n 's/^Captain hold consequences: //p' | head -1)
     orig_words=$(printf '%s\n' "$header" | sed -n 's/^Captain hold needs words: //p' | head -1)
+    orig_goes_ahead=$(printf '%s\n' "$header" | sed -n 's/^Captain hold goes ahead: //p' | head -1)
     orig_documents=$(printf '%s\n' "$header" | sed -n 's/^Captain hold documents: //p' | head -1)
     orig_topic=$(printf '%s\n' "$header" | sed -n 's/^Captain hold topic: //p' | head -1)
     orig_topic_title=$(printf '%s\n' "$header" | sed -n 's/^Captain hold topic title: //p' | head -1)
     orig_recommend=$(printf '%s\n' "$header" | sed -n 's/^Recommendation: //p' | head -1)
     above_other=$(printf '%s\n' "$above" \
-      | awk '!/^(Captain hold (set|origin|needs|needs words|options|consequences|documents|topic|topic title)|Recommendation): /' \
+      | awk '!/^(Captain hold (set|origin|needs|needs words|options|consequences|goes ahead|documents|topic|topic title)|Recommendation): /' \
       | awk 'NF || started { started = 1; print }')
     first_line=$(first_non_empty_line "$words")
     rest_lines=$(printf '%s\n' "$words" | awk '
@@ -3179,6 +3225,7 @@ command_reopen() {
     [ -z "$orig_options" ] || new_body=$(printf '%s\nCaptain hold options: %s' "$new_body" "$orig_options")
     [ -z "$orig_consequences" ] || new_body=$(printf '%s\nCaptain hold consequences: %s' "$new_body" "$orig_consequences")
     [ -z "$orig_words" ] || new_body=$(printf '%s\nCaptain hold needs words: %s' "$new_body" "$orig_words")
+    [ -z "$orig_goes_ahead" ] || new_body=$(printf '%s\nCaptain hold goes ahead: %s' "$new_body" "$orig_goes_ahead")
     [ -z "$orig_documents" ] || new_body=$(printf '%s\nCaptain hold documents: %s' "$new_body" "$orig_documents")
     [ -z "$orig_topic" ] || new_body=$(printf '%s\nCaptain hold topic: %s' "$new_body" "$orig_topic")
     [ -z "$orig_topic_title" ] || new_body=$(printf '%s\nCaptain hold topic title: %s' "$new_body" "$orig_topic_title")

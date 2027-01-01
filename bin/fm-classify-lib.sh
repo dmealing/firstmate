@@ -161,28 +161,34 @@ FM_CLASSIFY_EVENT_WINDOW_LINES=200
 # always reads the whole file, since a bounded window cannot bound two events.
 # This is an event read; status_current_line below reconciles open decisions.
 last_status_line() {  # <status-file> [<previous-event-var>]
-  local f=$1 scan=''
+  local f=$1 scan='' prev='' last=''
   [ -f "$f" ] && [ -r "$f" ] || return 0
   if [ "$#" -gt 1 ]; then
     scan=$(_fm_status_event_scan < "$f") || :
   elif ! scan=$(tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null | _fm_status_event_scan); then
     scan=$(_fm_status_event_scan < "$f") || :
   fi
-  [ "$#" -lt 2 ] || printf -v "$2" '%s' "${scan%%$'\n'*}"
-  printf '%s\n' "${scan##*$'\n'}"
+  prev=${scan%%$'\n'*}
+  last=${scan##*$'\n'}
+  [ "$#" -lt 2 ] || status_ready_pr_done_line "$f" "$prev" prev || true
+  status_ready_pr_done_line "$f" "$last" last || true
+  [ "$#" -lt 2 ] || printf -v "$2" '%s' "$prev"
+  printf '%s\n' "$last"
 }
 
 # The newest event the crew itself declared: last_status_line past the resolved
 # and captain-held lines a supervisor writes about it. Bounded the same way as
-# last_status_line.
-last_crew_status_line() {  # <status-file>
-  local f=$1 scan='' annotations
+# last_status_line. <raw> returns the line as written, never read as done.
+last_crew_status_line() {  # <status-file> [raw]
+  local f=$1 scan='' annotations last=''
   [ -f "$f" ] && [ -r "$f" ] || return 0
   annotations="^[[:space:]]*(${FM_CLASSIFY_RESOLVE_VERB:-$FM_CLASSIFY_RESOLVE_VERB_DEFAULT}|${FM_CLASSIFY_CAPTAIN_HELD_VERB:-$FM_CLASSIFY_CAPTAIN_HELD_VERB_DEFAULT})[[:space:]:[]"
   if ! scan=$(tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null | grep -Ev "$annotations" | _fm_status_event_scan); then
     scan=$(grep -Ev "$annotations" "$f" | _fm_status_event_scan) || :
   fi
-  printf '%s\n' "${scan##*$'\n'}"
+  last=${scan##*$'\n'}
+  [ "${2-}" = raw ] || status_ready_pr_done_line "$f" "$last" last || true
+  printf '%s\n' "$last"
 }
 
 # 0 when <verb> is exactly one recognized status verb, with no leftover token.
@@ -371,6 +377,242 @@ status_wait_is_unnamed() {  # <status-line>
   case "$__fm_uw_note" in 'waiting for '*[![:space:]]*) return 1 ;; esac
 }
 
+# The single owner of the known `[wait=<tag>]` vocabulary. Shared by
+# status_wait_turn_is_unsaid below and bin/fm-dod-lib.sh's spawn-time check on
+# hand-written brief orders.
+FM_CLASSIFY_WAIT_TAGS='captain human check job validation review firstmate secondmate main dependency task pr external'
+
+# 0 when a paused line does not say whose turn it is: it carries no "[wait=...]"
+# tag this list knows, placed as "[wait=job]" is above, and no "[look=...]" tag,
+# which waits for the supervisor. Quarterdeck reads the same tags. The words of
+# the pause are never searched, so a pause that reads like a question still counts.
+status_wait_turn_is_unsaid() {  # <status-line>
+  local __fm_tu_line __fm_tu_note __fm_tu_tags __fm_tu_tag
+  _fm_status_unstamped "$1" __fm_tu_line
+  status_is_paused "$__fm_tu_line" || return 1
+  __fm_tu_tags=${__fm_tu_line%%:*}
+  __fm_tu_note=
+  case "$__fm_tu_line" in *:*) __fm_tu_note=${__fm_tu_line#*:} ;; esac
+  __fm_tu_note=${__fm_tu_note#"${__fm_tu_note%%[![:space:]]*}"}
+  case "$__fm_tu_note" in \[*\]*) __fm_tu_tags="$__fm_tu_tags ${__fm_tu_note%%\]*}]" ;; esac
+  case "$__fm_tu_tags" in *\[look=*) return 1 ;; esac
+  for __fm_tu_tag in $FM_CLASSIFY_WAIT_TAGS; do
+    case "$__fm_tu_tags" in *"[wait=$__fm_tu_tag]"*) return 1 ;; esac
+  done
+  return 0
+}
+
+# 0 when <url> has a canonical pull-request or change URL shape on a supported
+# forge, with no whitespace. Pure bash so the status hot path pays no fork.
+_fm_status_pr_url_shape_ok() {  # <url>
+  case "${1-}" in
+    ''|*[[:space:]]*) return 1 ;;
+    https://*/pull/[1-9]*|https://*/-/merge_requests/[1-9]*|https://*/c/*/+/[1-9]*|https://*/pulls/[1-9]*) ;;
+    *) return 1 ;;
+  esac
+  case "${1##*/}" in ''|*[!0-9]*) return 1 ;; esac
+  return 0
+}
+
+# The URL of a note that is exactly a ready report (`PR <url>`, `PR <url> checks
+# green`, or Gerrit's `PR <url> published for review`), or empty. Anything else
+# around the URL is prose, so the caller claims no delivered PR from it.
+fm_dod_ready_note_url() {  # <note>
+  local url=$1
+  case "$url" in 'PR '*) url=${url#PR } ;; *) return 1 ;; esac
+  case "$url" in
+    *' checks green') url=${url% checks green} ;;
+    *' published for review') url=${url% published for review} ;;
+  esac
+  case "$url" in ''|*[[:space:]]*) return 1 ;; esac
+  printf '%s\n' "$url"
+}
+
+# The words of <note>, one per line, without the punctuation around them or a
+# #fragment, so every reader finds a pull request URL in prose the same way.
+status_note_url_words() {  # <note>
+  local word edge words=()
+  read -r -a words <<< "$1"
+  for word in ${words[@]+"${words[@]}"}; do
+    word=${word%%#*}
+    edge=${word%%[!\(\[\<\"\']*}
+    word=${word#"$edge"}
+    edge=${word##*[!.,\;:\!?\)\]\>\"\']}
+    printf '%s\n' "${word%"$edge"}"
+  done
+}
+
+# 0 when <status-file> line <line> was written after a recorded merge marker
+# for <url> in <state-dir>. A pause written after the PR already merged (for
+# example waiting for a post-merge deploy window) must stay paused rather than
+# being read as done for the already-merged PR.
+_fm_status_after_pr_merge() {  # <state-dir> <task> <url> <status-file> <line>
+  local __fm_am_state=$1 __fm_am_task=$2 __fm_am_url=$3 __fm_am_f=$4 __fm_am_line=$5
+  local __fm_am_notified='' __fm_am_land='' __fm_am_marker='' __fm_am_v __fm_am_a __fm_am_b __fm_am_c __fm_am_d __fm_am_u
+  local __fm_am_at='' __fm_am_mepoch='' __fm_am_l
+  if [ -f "$__fm_am_state/$__fm_am_task.pr-poll-merge-notified" ] \
+    && [ ! -L "$__fm_am_state/$__fm_am_task.pr-poll-merge-notified" ] \
+    && [ -r "$__fm_am_state/$__fm_am_task.pr-poll-merge-notified" ]; then
+    if { IFS= read -r __fm_am_v && IFS= read -r __fm_am_a && IFS= read -r __fm_am_b && IFS= read -r __fm_am_c && IFS= read -r __fm_am_d; } \
+      < "$__fm_am_state/$__fm_am_task.pr-poll-merge-notified" 2>/dev/null; then
+      if [ "$__fm_am_v" = fm-pr-poll-merge-notified-v1 ]; then
+        case "$__fm_am_a" in
+          github)  __fm_am_u="https://$__fm_am_b/$__fm_am_c/pull/$__fm_am_d" ;;
+          gitlab)  __fm_am_u="https://$__fm_am_b/$__fm_am_c/-/merge_requests/$__fm_am_d" ;;
+          gerrit)  __fm_am_u="https://$__fm_am_b/c/$__fm_am_c/+/$__fm_am_d" ;;
+          forgejo) __fm_am_u="https://$__fm_am_b/$__fm_am_c/pulls/$__fm_am_d" ;;
+          *)       __fm_am_u='' ;;
+        esac
+        [ -n "$__fm_am_u" ] && [ "$__fm_am_u" = "$__fm_am_url" ] \
+          && __fm_am_notified="$__fm_am_state/$__fm_am_task.pr-poll-merge-notified"
+      fi
+    fi
+  fi
+  if [ -f "$__fm_am_state/$__fm_am_task.review-park-land" ] \
+    && [ ! -L "$__fm_am_state/$__fm_am_task.review-park-land" ] \
+    && [ -r "$__fm_am_state/$__fm_am_task.review-park-land" ]; then
+    while IFS= read -r __fm_am_l || [ -n "$__fm_am_l" ]; do
+      [ "$__fm_am_l" = "pr=$__fm_am_url" ] && __fm_am_land="$__fm_am_state/$__fm_am_task.review-park-land"
+    done < "$__fm_am_state/$__fm_am_task.review-park-land"
+  fi
+  if [ -n "$__fm_am_notified" ] && [ -n "$__fm_am_land" ]; then
+    if [ "$__fm_am_land" -ot "$__fm_am_notified" ]; then
+      __fm_am_marker=$__fm_am_land
+    else
+      __fm_am_marker=$__fm_am_notified
+    fi
+  else
+    __fm_am_marker=${__fm_am_notified:-$__fm_am_land}
+  fi
+  [ -n "$__fm_am_marker" ] || return 1
+  if _fm_status_at_epoch "$__fm_am_line" __fm_am_at; then
+    __fm_am_mepoch=$(stat -c %Y "$__fm_am_marker" 2>/dev/null || stat -f %m "$__fm_am_marker" 2>/dev/null || true)
+    case "$__fm_am_mepoch" in
+      ''|*[!0-9]*) ;;
+      *)
+        [ "$__fm_am_at" -gt "$__fm_am_mepoch" ] && return 0
+        [ "$__fm_am_at" -lt "$__fm_am_mepoch" ] && return 1
+        ;;
+    esac
+  fi
+  [ "$(awk 'NF { l = $0 } END { print l }' "$__fm_am_f" 2>/dev/null)" = "$__fm_am_line" ] \
+    && [ "$__fm_am_f" -nt "$__fm_am_marker" ]
+}
+
+# 0 when the task owning <status-file> has <url> locally recorded as a ready pull
+# request, open or since merged (when optional <line> was not written after the
+# merge marker): state/<task>.meta `pr=` (recorded by bin/fm-pr-check.sh, which
+# refuses drafts) or an observed record in data/<task>/contributions.json. A
+# record there that is draft, closed without merging, or retired overrides both.
+# Secondmates, scouts, and lanes parked on review (state/<task>.review-park)
+# never match. Pure local read, no network.
+status_pr_is_ready() {  # <status-file> <url> [<line>]
+  local __fm_rp_f=$1 __fm_rp_url=$2 __fm_rp_state __fm_rp_task __fm_rp_meta __fm_rp_data='' __fm_rp_contrib
+  local __fm_rp_kind='' __fm_rp_meta_pr='' __fm_rp_line __fm_rp_verdict='' __fm_rp_mtime_f=$1
+  case "$__fm_rp_f" in *.status) ;; *) return 1 ;; esac
+  __fm_rp_task=${__fm_rp_f##*/}
+  __fm_rp_task=${__fm_rp_task%.status}
+  case "$__fm_rp_task" in ''|.*|*[!A-Za-z0-9._-]*) return 1 ;; esac
+  __fm_rp_state=${__fm_rp_f%/*}
+  [ "$__fm_rp_state" != "$__fm_rp_f" ] || __fm_rp_state=.
+  __fm_rp_meta="$__fm_rp_state/$__fm_rp_task.meta"
+  if [ -n "${FM_CREW_STATE_STATUS_OVERRIDE:-}" ] && [ "$__fm_rp_f" = "$FM_CREW_STATE_STATUS_OVERRIDE" ]; then
+    __fm_rp_state="${FM_STATE_OVERRIDE:-${FM_HOME:+$FM_HOME/state}}"
+    [ -n "$__fm_rp_state" ] || __fm_rp_state=${__fm_rp_f%/*}
+    [ ! -f "$__fm_rp_state/$__fm_rp_task.status" ] || __fm_rp_mtime_f="$__fm_rp_state/$__fm_rp_task.status"
+    case "${FM_CREW_STATE_META_OVERRIDE:-}" in
+      "$__fm_rp_task.meta"|*/"$__fm_rp_task.meta") __fm_rp_meta=$FM_CREW_STATE_META_OVERRIDE ;;
+      *) __fm_rp_meta="$__fm_rp_state/$__fm_rp_task.meta" ;;
+    esac
+  fi
+  [ ! -f "$__fm_rp_state/$__fm_rp_task.review-park" ] || return 1
+  if [ "$#" -ge 3 ] && _fm_status_after_pr_merge "$__fm_rp_state" "$__fm_rp_task" "$__fm_rp_url" "$__fm_rp_mtime_f" "$3"; then
+    return 1
+  fi
+  if [ -f "$__fm_rp_meta" ] && [ ! -L "$__fm_rp_meta" ] && [ -r "$__fm_rp_meta" ]; then
+    while IFS= read -r __fm_rp_line || [ -n "$__fm_rp_line" ]; do
+      case "$__fm_rp_line" in
+        kind=*) __fm_rp_kind=${__fm_rp_line#kind=} ;;
+        pr=*)   __fm_rp_meta_pr=${__fm_rp_line#pr=} ;;
+      esac
+    done < "$__fm_rp_meta"
+  fi
+  case "$__fm_rp_kind" in secondmate|scout) return 1 ;; esac
+  if [ -n "${FM_DATA_OVERRIDE:-}" ] && [ "$__fm_rp_state" = "${FM_STATE_OVERRIDE:-${FM_HOME:+$FM_HOME/state}}" ]; then
+    __fm_rp_data=$FM_DATA_OVERRIDE
+  elif [ "$__fm_rp_state" = state ]; then
+    __fm_rp_data=data
+  elif [ "${__fm_rp_state##*/}" = state ]; then
+    __fm_rp_data="${__fm_rp_state%/state}/data"
+  fi
+  __fm_rp_contrib="$__fm_rp_data/$__fm_rp_task/contributions.json"
+  if [ -n "$__fm_rp_data" ] && [ -f "$__fm_rp_contrib" ] && [ ! -L "$__fm_rp_contrib" ] \
+    && [ -r "$__fm_rp_contrib" ] && command -v jq >/dev/null 2>&1; then
+    __fm_rp_verdict=$(jq -r --arg url "$__fm_rp_url" '
+      select(.schema == "fm-contributions.v1")
+      | ([.records[]? | select(.url == $url)] | last) as $r
+      | if $r == null then empty
+        elif $r.retired != null or $r.observation.state == "closed"
+          or ($r.observation.state == "open" and $r.observation.draft == true) then "no"
+        elif $r.kind == "pr" and $r.error == null and $r.observation != null then "yes"
+        else empty end' "$__fm_rp_contrib" 2>/dev/null) || __fm_rp_verdict=''
+  fi
+  case "$__fm_rp_verdict" in
+    no) return 1 ;;
+    yes) return 0 ;;
+  esac
+  [ "$__fm_rp_meta_pr" = "$__fm_rp_url" ]
+}
+
+# Sets <out-var> to the pull request of the last ready `done:` line before <line>
+# in <status-file>, or empty when there is none or later work, a blocker, a
+# decision, or a failure came between the two.
+_fm_status_reported_pr_before() {  # <status-file> <line> <out-var>
+  local __fm_rb_line __fm_rb_verb __fm_rb_note __fm_rb_next __fm_rb_url='' __fm_rb_found=''
+  if [ -f "$1" ] && [ -r "$1" ]; then
+    while IFS= read -r __fm_rb_line || [ -n "$__fm_rb_line" ]; do
+      [ "$__fm_rb_line" != "$2" ] || __fm_rb_found=$__fm_rb_url
+      status_line_verb "$__fm_rb_line" __fm_rb_verb
+      case "$__fm_rb_verb" in
+        done)
+          status_line_note "$__fm_rb_line" __fm_rb_note
+          ! __fm_rb_next=$(fm_dod_ready_note_url "$__fm_rb_note") || __fm_rb_url=$__fm_rb_next
+          ;;
+        working|blocked|needs-decision|failed) __fm_rb_url='' ;;
+      esac
+    done < "$1"
+  fi
+  printf -v "$3" '%s' "$__fm_rb_found"
+}
+
+# Read a bare `paused` line as a `done` line, preserving any valid `[at=<epoch>]`
+# stamp, when it is finished work: it declares no wait (no `[wait=...]`,
+# `[look=...]`, or `until` time), and the pull request it names, or else the one
+# an earlier `done:` line reported (_fm_status_reported_pr_before), is ready
+# (status_pr_is_ready). A pause naming two different pull requests stays.
+# Returns 0 when rewritten, 1 when left unchanged.
+status_ready_pr_done_line() {  # <status-file> <line> <out-var>
+  local __fm_rpd_line=$2 __fm_rpd_note __fm_rpd_word __fm_rpd_pr='' __fm_rpd_epoch=''
+  local __fm_rpd_until='[[:space:]][Uu][Nn][Tt][Ii][Ll][[:space:]]+[0-9]'
+  printf -v "$3" '%s' "$__fm_rpd_line"
+  status_wait_turn_is_unsaid "$__fm_rpd_line" || return 1
+  case "$__fm_rpd_line" in *'[wait='*|*'[look='*|*'[until='*) return 1 ;; esac
+  [[ ! $__fm_rpd_line =~ $__fm_rpd_until ]] || return 1
+  status_line_note "$__fm_rpd_line" __fm_rpd_note
+  while IFS= read -r __fm_rpd_word; do
+    _fm_status_pr_url_shape_ok "$__fm_rpd_word" || continue
+    [ -z "$__fm_rpd_pr" ] || [ "$__fm_rpd_pr" = "$__fm_rpd_word" ] || return 1
+    __fm_rpd_pr=$__fm_rpd_word
+  done <<< "$(status_note_url_words "$__fm_rpd_note")"
+  [ -n "$__fm_rpd_pr" ] || _fm_status_reported_pr_before "$1" "$__fm_rpd_line" __fm_rpd_pr
+  [ -n "$__fm_rpd_pr" ] && status_pr_is_ready "$1" "$__fm_rpd_pr" "$__fm_rpd_line" || return 1
+  if _fm_status_at_epoch "$__fm_rpd_line" __fm_rpd_epoch; then
+    printf -v "$3" 'done [at=%s]: PR %s' "$__fm_rpd_epoch" "$__fm_rpd_pr"
+  else
+    printf -v "$3" 'done: PR %s' "$__fm_rpd_pr"
+  fi
+}
+
 # 0 if a status line's leading verb is the pause verb (paused: <reason>). A pure
 # read of the line itself, so the daemon's classify_stale can reuse the last line
 # it already read without a fm-crew-state.sh call. Matches only the verb before the
@@ -418,7 +660,7 @@ status_is_paused_or_captain_held() {  # <status-line>
 # latest event. Bounded like last_status_line: only a tail window made wholly of
 # resolved events widens the read to the whole file.
 status_declared_wait_line() {  # <status-file>
-  local f=$1 last verb resolve legacy_re
+  local f=$1 last verb resolve legacy_re found='' normalized=''
   last=$(last_status_line "$f")
   if status_is_paused_or_captain_held "$last"; then
     printf '%s\n' "$last"
@@ -428,9 +670,14 @@ status_declared_wait_line() {  # <status-file>
   status_line_verb "$last" verb
   [ "$verb" = "$resolve" ] || return 0
   legacy_re="^[[:space:]]*(${FM_CAPTAIN_RE:-$FM_CLASSIFY_CAPTAIN_RE_DEFAULT})"
-  tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null \
+  found=$(tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null \
     | _fm_status_declared_wait_scan "$resolve" "$legacy_re" \
-    || _fm_status_declared_wait_scan "$resolve" "$legacy_re" < "$f" || :
+    || _fm_status_declared_wait_scan "$resolve" "$legacy_re" < "$f" || :)
+  [ -n "$found" ] || return 0
+  if status_ready_pr_done_line "$f" "$found" normalized; then
+    return 0
+  fi
+  printf '%s\n' "$found"
 }
 
 # Walk the status lines on stdin back from the newest event past resolved lines
@@ -1828,6 +2075,7 @@ status_snapshot_latest_event() {  # <status-file> <captured-endpoint> <captured-
     && [ "$after_ident" = "$expected_ident" ] \
     || return 1
 
+  status_ready_pr_done_line "$f" "$line" line || true
   FM_STATUS_SNAPSHOT_EVENT_LINE=$line
   FM_STATUS_SNAPSHOT_EVENT_MTIME=$before_mtime
   FM_STATUS_SNAPSHOT_EVENT_ENDPOINT=$event_endpoint
@@ -2398,7 +2646,10 @@ status_new_lines_since_cursor() {  # <status-file> [<captured-end-offset>]
     || { rm -f "$chunk_file"; return 1; }
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
-      *[![:space:]]*) printf '%s\n' "$line" || { rc=1; break; } ;;
+      *[![:space:]]*)
+        status_ready_pr_done_line "$f" "$line" line || true
+        printf '%s\n' "$line" || { rc=1; break; }
+        ;;
     esac
   done < "$chunk_file"
   rm -f "$chunk_file"
@@ -2820,6 +3071,7 @@ status_span_first_actionable_record() {  # <status-file> <start-offset> [record-
   while IFS= read -r line || [ -n "$line" ]; do
     line_number=$((line_number + 1))
     case "$line" in *[![:space:]]*) ;; *) continue ;; esac
+    status_ready_pr_done_line "$f" "$line" line || true
     if status_is_captain_held "$line"; then
       # A transfer closes the status-log decision and remains non-actionable to
       # stale classification. The side-band marker lets signal routing surface

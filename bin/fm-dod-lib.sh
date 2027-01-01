@@ -54,7 +54,8 @@
 # The check tests that head, not whether some branch moved. In no-mistakes
 # mode the pre-validation `done: {summary}` is the pipeline handoff and is
 # not gated; only the later CI-ready `done: PR <url> checks green` is, or on a
-# Gerrit project the later `done: PR <change url> published for review`. The
+# Gerrit project the later `done: PR <change url> published for review`, or a
+# raw pause read as done (a `done: PR <url>` the crew wrote last stays ungated). The
 # named head is the worker copy's HEAD, except that a done naming the task's
 # recorded pr= passes when the forge holds that head: a forge-reported
 # pr_head= in no-mistakes mode, or a recorded merge
@@ -107,9 +108,11 @@
 # spawn recorded a personal backup remote, only once HEAD is on that remote's
 # backup namespace.
 # The two PR-based blocks require a non-draft pull request before the done
-# report, read back from the forge; a lane that deliberately holds a draft
-# declares a paused wait instead. bin/fm-pr-check.sh refuses to arm merge
-# monitoring on a draft through the same reading bin/fm-pr-merge.sh uses.
+# report, read back from the forge; an open, ready pull request always reports
+# done (not merging is never a reason to pause), while a lane that deliberately
+# holds a draft declares a paused [wait=...] wait instead. bin/fm-pr-check.sh
+# refuses to arm merge monitoring on a draft through the same reading
+# bin/fm-pr-merge.sh uses.
 # The no-mistakes block asks for no standing pre-gate /code-review or /simplify:
 # the pipeline's own review covers every change, and a standing pass before it
 # spent a full-context review per task. A host that installs a pre-gate triage
@@ -159,8 +162,10 @@
 # bin/fm-promote.sh refuse leftover placeholders (`{TASK}`, `{FIRSTMATE_SPEC}`,
 # and the spec's opening `{GOAL}`, `{SCORED_BY}`, and `{MINUTES}` lines)
 # and a `## Captain's intent` line opening with a Captain label or address
-# through the helpers below. Other mentions of `--intent` point here rather than
-# restating the rule.
+# through the helpers below, and fresh spawns in bin/fm-spawn.sh also refuse a
+# task order that writes a bare keyed `paused [key=...]` without a known
+# `[wait=...]` or `[look=...]` tag (`fm_brief_bare_keyed_pause_line`). Other
+# mentions of `--intent` point here rather than restating the rule.
 # Every heredoc here stays outside a command substitution: `VAR=$(cat <<EOF ...)`
 # breaks parsing of the whole file on Bash 3.2 (tests/fm-brief.test.sh).
 # fm_brief_worker_role owns the ship/scout role scope. bin/fm-spawn.sh is its one
@@ -526,6 +531,70 @@ fm_brief_intent_address_line() {  # <file>
   '
 }
 
+# Print the first line of the brief's own task order (`## Firstmate spec`, or
+# `# Task` for a legacy brief without subsections) that contains a `paused`
+# status-line form carrying a `[key=...]` tag and no known `[wait=...]` or
+# `[look=...]` tag; fail when there is none. Checks the form of the status line,
+# not its prose wording, and ignores `## Captain's intent` and scaffold sections.
+fm_brief_bare_keyed_pause_line() {  # <file>
+  local file=$1 body verb wait_tags
+  [ -f "$file" ] && [ -r "$file" ] || return 1
+  if fm_brief_task_heading_present "$file" "## Firstmate spec"; then
+    body=$(fm_brief_task_heading_body "$file" "## Firstmate spec")
+  else
+    body=$(fm_brief_heading_body "$file" "# Task")
+  fi
+  verb=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
+  wait_tags=$FM_CLASSIFY_WAIT_TAGS
+  printf '%s\n' "$body" | awk -v verb="$verb" -v tags="$wait_tags" '
+    BEGIN {
+      n = split(tags, arr, " ")
+      for (i = 1; i <= n; i++) if (arr[i] != "") known[arr[i]] = 1
+    }
+    {
+      s = $0
+      pos = 1
+      vlen = length(verb)
+      while (pos <= length(s)) {
+        idx = index(substr(s, pos), verb)
+        if (!idx) break
+        start = pos + idx - 1
+        before = (start > 1) ? substr(s, start - 1, 1) : ""
+        after = substr(s, start + vlen, 1)
+        pos = start + vlen
+        if (before ~ /[[:alnum:]_-]/) continue
+        if (after ~ /[[:alnum:]_-]/) continue
+        rest = substr(s, start + vlen)
+        has_key = 0
+        has_turn = 0
+        seen_colon = 0
+        while (match(rest, /^[[:space:]]*:?[[:space:]]*\[[^]]*\]/)) {
+          chunk = substr(rest, RSTART, RLENGTH)
+          if (index(chunk, ":")) {
+            if (seen_colon) break
+            seen_colon = 1
+          }
+          rest = substr(rest, RSTART + RLENGTH)
+          bpos = index(chunk, "[")
+          inner = substr(chunk, bpos + 1, length(chunk) - bpos - 1)
+          if (inner ~ /^key=/) has_key = 1
+          if (inner ~ /^look=/) has_turn = 1
+          if (inner ~ /^wait=/) {
+            w = substr(inner, 6)
+            if (w in known) has_turn = 1
+          }
+        }
+        if (has_key && !has_turn) {
+          print $0
+          found = 1
+          exit
+        }
+      }
+    }
+    END { exit !found }
+  '
+}
+
 # The `nm-<run>-<step>` decision key this block mandates is load-bearing beyond
 # the brief itself: the watcher binds an open `needs-decision` to the run a
 # crew's current state reports by matching exactly that shape
@@ -735,8 +804,9 @@ When the run's outcome is passed, passed-with-skips, or passed-with-override, wr
 Then read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
 Then append \`done [at=<epoch>]: PR {url} checks green\` and stop. You are finished.
+Not merging the PR is never a reason to pause: once the PR is open and ready (not a draft), always report \`done\`.
 That CI-ready \`done:\` is accepted only when this copy's HEAD - your latest commit - is one the /no-mistakes run pushed, so commit nothing after the last run; the check tests that commit, not merely that a branch moved.
-If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
+If you deliberately keep the PR a draft, append \`paused [wait=<whose turn>] [at=<epoch>]: {why the draft is held}\` instead of done, naming a real \`wait=\` tag such as \`check\`, \`dependency\`, or \`external\`.
 EOF
 }
 
@@ -869,8 +939,9 @@ When it is implemented and committed, push your branch and open a PR with \`$for
 Before you report done, read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
 Then append \`done [at=<epoch>]: PR {url}\` to the status file and stop.
+Not merging the PR is never a reason to pause: once the PR is open and ready (not a draft), always report \`done\`.
 That \`done:\` is accepted only when this copy's HEAD - your latest commit - is pushed to your PR branch; the check tests that commit, not merely that a branch moved.
-If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
+If you deliberately keep the PR a draft, append \`paused [wait=<whose turn>] [at=<epoch>]: {why the draft is held}\` instead of done, naming a real \`wait=\` tag such as \`check\`, \`dependency\`, or \`external\`.
 Do NOT run /no-mistakes. The configured merge authority decides whether to merge the PR; firstmate relays the outcome.
 EOF
       ;;
@@ -914,8 +985,9 @@ EOF
 After /no-mistakes reports CI green (the CI-ready return point - do not wait for it to keep monitoring in the background until merge), read the PR back from the forge and confirm it is not a draft $draft_check
 A draft cannot be merged, so a done report on one leaves the merge unasked.
 Then append \`done [at=<epoch>]: PR {url} checks green\` and stop. You are finished.
+Not merging the PR is never a reason to pause: once the PR is open and ready (not a draft), always report \`done\`.
 That CI-ready \`done:\` is accepted only when this copy's HEAD - your latest commit - is one the /no-mistakes run pushed, so commit nothing after the run; the check tests that commit, not merely that a branch moved.
-If you deliberately keep the PR a draft, append \`paused [at=<epoch>]: {why the draft is held}\` instead of done.
+If you deliberately keep the PR a draft, append \`paused [wait=<whose turn>] [at=<epoch>]: {why the draft is held}\` instead of done, naming a real \`wait=\` tag such as \`check\`, \`dependency\`, or \`external\`.
 EOF
       ;;
     *)
@@ -1024,9 +1096,11 @@ fm_dod_accept_external_review_done() {  # <worktree> <project> <line> <meta>
 }
 
 # 0 when this ship done: is one the named-head gate must accept or refuse.
-# no-mistakes pre-validation done: is the pipeline handoff and is not gated.
+# no-mistakes pre-validation done: is the pipeline handoff and is not gated,
+# except a `PR <url>` note that is not the line <status-file> holds as written
+# by the crew last, such as a pause read as done.
 # Empty mode is treated as no-mistakes, the unregistered-project default.
-fm_dod_should_gate_ship_done() {  # <kind> <mode> <line>
+fm_dod_should_gate_ship_done() {  # <kind> <mode> <line> [<status-file>]
   local note
   [ "$1" = ship ] || return 1
   [ "$(status_line_verb "$3")" = "done" ] || return 1
@@ -1034,7 +1108,11 @@ fm_dod_should_gate_ship_done() {  # <kind> <mode> <line>
   case "$2" in
     direct-PR|local-only) return 0 ;;
     no-mistakes|'')
-      fm_dod_note_reports_ci_ready "$note" || fm_dod_note_reports_published_change "$note" ;;
+      if fm_dod_note_reports_ci_ready "$note" || fm_dod_note_reports_published_change "$note"; then
+        return 0
+      fi
+      fm_dod_ready_note_url "$note" >/dev/null && [ -f "${4:-}" ] \
+        && [ "$(last_crew_status_line "$4" raw)" != "$3" ] ;;
     *) return 1 ;;
   esac
 }
@@ -1048,20 +1126,6 @@ fm_dod_pr_url_from_done_note() {  # <note>
   esac
   url=${note#PR }
   url=${url%% *}
-  printf '%s\n' "$url"
-}
-
-# The URL of a note that is exactly a ready report (`PR <url>`, `PR <url> checks
-# green`, or Gerrit's `PR <url> published for review`), or empty. Anything else
-# around the URL is prose, so the caller claims no delivered PR from it.
-fm_dod_ready_note_url() {  # <note>
-  local url=$1
-  case "$url" in 'PR '*) url=${url#PR } ;; *) return 1 ;; esac
-  case "$url" in
-    *' checks green') url=${url% checks green} ;;
-    *' published for review') url=${url% published for review} ;;
-  esac
-  case "$url" in ''|*[[:space:]]*) return 1 ;; esac
   printf '%s\n' "$url"
 }
 
@@ -1349,8 +1413,14 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
 # pr_head=, and the merge-notified marker; <meta> may be a captured copy
 # (bin/fm-fleet-snapshot.sh), so the marker is read from <state>.
 fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [control-locked|meta-locked] [<pinned-meta-copy>]]
-  local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url sha gerrit captured=''
-  fm_dod_should_gate_ship_done "$kind" "$mode" "$line" || return 0
+  local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url sha gerrit captured='' status_file=''
+  if [ -n "$state" ] && [ -n "$id" ]; then
+    case ${FM_CREW_STATE_STATUS_OVERRIDE:-} in
+      "$id.status"|*/"$id.status") status_file=$FM_CREW_STATE_STATUS_OVERRIDE ;;
+      *) status_file="$state/$id.status" ;;
+    esac
+  fi
+  fm_dod_should_gate_ship_done "$kind" "$mode" "$line" "$status_file" || return 0
   if [ "$mode" = local-only ] && [ -n "$meta" ]; then
     captured=$(cat "$meta") || return 1
     if [ "$(fm_dod_meta_value "$meta" worktree)" != "$wt" ] \

@@ -147,7 +147,26 @@ test_drain_logs_without_changing_its_output() {
   pass "the wake drain logs router verdicts without changing what it presents"
 }
 
+test_bare_pause_with_ready_pr_routes_as_done() {
+  local home=$TMP_ROOT/ready-pr-route
+  mkdir -p "$home/state" "$home/config"
+  : > "$home/config/fleet-ledger"
+  printf 'kind=ship\nyolo=off\nwindow=fleet:fm-task\npr=https://github.com/example/sample/pull/7\n' > "$home/state/task.meta"
+  printf 'working: start\npaused [key=pr-ready] [at=50]: PR https://github.com/example/sample/pull/7 open and ready, not merging per brief\n' > "$home/state/task.status"
+  assert_equals 'model done-review task' "$(logged "$home" signal task.status)" \
+    "a bare pause with a recorded ready PR must route as done-review, not record progress"
+  printf 'paused [wait=job] [at=60]: running tests\n' > "$home/state/task.status"
+  assert_equals 'record progress task' "$(logged "$home" signal task.status)" \
+    "a tagged wait on a task with a ready PR must still route as progress"
+  grep -v '^pr=' "$home/state/task.meta" > "$home/state/task.meta.tmp" && mv "$home/state/task.meta.tmp" "$home/state/task.meta"
+  printf 'paused [key=pr-ready] [at=70]: waiting without a recorded PR\n' > "$home/state/task.status"
+  assert_equals 'record progress task' "$(logged "$home" signal task.status)" \
+    "a bare pause with no recorded PR must stay progress"
+  pass "the router routes a bare pause with a recorded open ready PR as done-review while keeping real waits as progress"
+}
+
 fm_test_run test_rule_table
 fm_test_run test_rows_read_the_task_they_name
 fm_test_run test_log_queue_is_once_per_sequence_and_opt_in
 fm_test_run test_drain_logs_without_changing_its_output
+fm_test_run test_bare_pause_with_ready_pr_routes_as_done

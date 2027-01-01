@@ -229,6 +229,74 @@ EOF
   pass "publish and sync pass --raised-at when supported and known, and omit it when unsupported or unknown"
 }
 
+# The card asked for a look and listed four fixes, and nothing on it said
+# whether those fixes would go ahead.
+test_look_card_says_if_its_follow_up_work_goes_ahead() {
+  local home out item show fixes flags
+  home=$(page_home look-card)
+  fixes=$'Look at the new sign.\n\n- The letters are too small.\n- The arrow points the wrong way.'
+  if out=$(captain "$home" hold sign-look --title "New sign" --reason "$fixes" --repo sample --needs action 2>&1); then
+    fail "a look card that says nothing about its follow-up jobs was accepted: $out"
+  fi
+  assert_contains "$out" "--goes-ahead" "refusal did not name --goes-ahead: $out"
+  assert_contains "$out" "--option" "refusal did not offer the yes as a button: $out"
+  assert_contains "$out" "--no-follow-ups" "refusal did not name --no-follow-ups: $out"
+  ! tasks_in "$home" show sign-look --full >/dev/null 2>&1 || fail "the refused look card created its task"
+  if captain "$home" hold sign-look --reason "$fixes" --needs action --check >/dev/null 2>&1; then
+    fail "--check accepted a look card that says nothing about its follow-up jobs"
+  fi
+  for flags in '--goes-ahead X --no-follow-ups' '--goes-ahead X --needs decision' '--goes-ahead'; do
+    # shellcheck disable=SC2086 # Each case is a list of flags.
+    if captain "$home" hold sign-look --title "New sign" --reason "$fixes" --repo sample --needs action $flags >/dev/null 2>&1; then
+      fail "accepted: $flags"
+    fi
+  done
+
+  FAKE_QUARTERDECK_CAPS="action" captain "$home" hold sign-look --title "New sign" --reason "$fixes" --repo sample --needs action \
+    --goes-ahead "Make the letters larger" --goes-ahead "Turn the arrow" >/dev/null || fail "a look card that names its follow-up jobs was refused"
+  item=$(page_item "$home" "fm:testhome:sign-look:1:$STAMP")
+  [ "$(jq -r '.kind' <<<"$item")" = action ] || fail "the look card is not an action: $item"
+  assert_contains "$(jq -r '.body' <<<"$item")" $'These follow-up jobs go ahead without a yes from you:\n- Make the letters larger\n- Turn the arrow' \
+    "the card does not say its follow-up jobs go ahead: $item"
+
+  # Repeating it keeps the statement, and a new wording does too.
+  FAKE_QUARTERDECK_CAPS="action" captain "$home" hold sign-look --reason "Look at the sign once more." >/dev/null || fail "repeating the look card failed"
+  show=$(tasks_in "$home" show sign-look --full)
+  assert_contains "$show" 'Captain hold goes ahead: [' "a new wording lost the follow-up jobs: $show"
+  assert_not_contains "$show" 'Task note' "the statement was read as a note: $show"
+
+  FAKE_QUARTERDECK_CAPS="action" captain "$home" hold sign-yes --title "Sign fixes" --reason "$fixes" --repo sample --needs action \
+    --option "Do the two fixes => both start today" --option "Leave it as it is" >/dev/null || fail "a look card with the yes as a button was refused"
+  [ "$(jq -c '.options' <<<"$(page_item "$home" "fm:testhome:sign-yes:1:$STAMP")")" = '["Do the two fixes","Leave it as it is"]' ] \
+    || fail "the yes is not a button"
+
+  FAKE_QUARTERDECK_CAPS="action" captain "$home" hold sign-only --title "Sign" --reason "Look at the sign." --repo sample --needs action \
+    --no-follow-ups >/dev/null || fail "a look card without follow-up jobs was refused"
+  assert_contains "$(jq -r '.body' <<<"$(page_item "$home" "fm:testhome:sign-only:1:$STAMP")")" "No follow-up jobs come from this." \
+    "the card does not say there are no follow-up jobs"
+
+  # Turned into a question, the card no longer says that jobs go ahead.
+  FAKE_QUARTERDECK_CAPS="action" captain "$home" hold sign-look --reason "Which sign?" --needs decision \
+    --option "Large" --option "Small" --recommend "Large" >/dev/null || fail "turning a look card into a question failed"
+  show=$(tasks_in "$home" show sign-look --full)
+  # The replaced question stays in the record below the first resolution.
+  assert_not_contains "${show%%Resolution recorded*}" 'Captain hold goes ahead' "a question kept the follow-up jobs of the look card"
+  if captain "$home" hold sign-look --reason "Which sign?" --goes-ahead "Turn the arrow" >/dev/null 2>&1; then
+    fail "a question accepted jobs that go ahead"
+  fi
+
+  # An open card from before this rule keeps working until its words change.
+  mv "$home/config/quarterdeck" "$home/config/quarterdeck-off"
+  captain "$home" hold sign-old --title "Old sign" --reason "Look at the old sign." --repo sample --needs action >/dev/null || fail "setup hold failed"
+  mv "$home/config/quarterdeck-off" "$home/config/quarterdeck"
+  captain "$home" hold sign-old --reason "Look at the old sign." >/dev/null || fail "repeating an older look card was refused"
+  if captain "$home" hold sign-old --reason "$fixes" >/dev/null 2>&1; then
+    fail "new words on an older look card were accepted without a word on its follow-up jobs"
+  fi
+  assert_contains "$(tasks_in "$home" show sign-old --full)" "$(printf 'Look at the old sign.' | base64)" "the refused words replaced the old ones"
+  pass "a look card names the follow-up jobs that go ahead, offers the yes as a button, or is refused"
+}
+
 test_new_hold_requires_declaration_when_quarterdeck_flag_present() {
   local home out show item
   home=$(page_home require-declaration)
@@ -343,7 +411,7 @@ test_new_hold_requires_declaration_when_quarterdeck_flag_present() {
     || fail "ask-dec did not publish as kind question"
 
   FAKE_QUARTERDECK_CAPS="action" captain "$home" hold ask-act --title "Ask action" --reason "plug in the key" \
-    --repo sample --needs action >/dev/null || fail "hold with --needs action failed"
+    --repo sample --needs action --no-follow-ups >/dev/null || fail "hold with --needs action failed"
   show=$(tasks_in "$home" show ask-act --full)
   assert_contains "$show" "Captain hold needs: action" "ask-act lost Captain hold needs: $show"
   [ "$(jq -r '.kind' <<<"$(page_item "$home" "fm:testhome:ask-act:1:$STAMP")")" = action ] \
@@ -687,6 +755,7 @@ SH
 }
 
 test_raised_at_is_passed_when_supported_and_omitted_when_unsupported_or_unknown
+test_look_card_says_if_its_follow_up_work_goes_ahead
 test_new_hold_requires_declaration_when_quarterdeck_flag_present
 test_pause_uses_parked_hold_and_never_publishes
 test_undeclared_older_captain_holds_stay_published_while_parked_never_do

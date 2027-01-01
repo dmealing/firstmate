@@ -402,7 +402,7 @@ test_sparse_call_says_no_more_context() {
   local home body
   home=$(page_home sparse)
   captain "$home" hold bare-call --title "Bare call" --reason "captain must decide" --repo sample \
-    --needs action >/dev/null \
+    --needs action --no-follow-ups >/dev/null \
     || fail "hold failed"
   body=$(jq -r '.body' <<<"$(page_item "$home" fm:testhome:bare-call:1:"$STAMP")")
   assert_contains "$body" "No more context recorded." "a sparse call invented context instead of saying so: $body"
@@ -413,7 +413,7 @@ test_action_kind_and_capabilities() {
   local home item
   home=$(page_home action-kind)
   captain "$home" hold plug-in --title "Plug in the drive" --reason "captain must plug in the drive" \
-    --repo sample --needs action >/dev/null || fail "hold failed"
+    --repo sample --needs action --no-follow-ups >/dev/null || fail "hold failed"
   item=$(page_item "$home" fm:testhome:plug-in:1:"$STAMP")
   [ "$(jq -r '.kind' <<<"$item")" = question ] \
     || fail "an action item was sent although the page command does not offer the kind: $item"
@@ -453,7 +453,7 @@ test_a_long_answer_is_recorded_whole_or_refused() {
   local home long at over id key show
   home=$(page_home answer-limit)
   for id in long at-limit phrase over-limit; do
-    captain "$home" hold "$id" --title "$id" --reason "Settle $id." --repo sample --needs action >/dev/null || fail "hold failed"
+    captain "$home" hold "$id" --title "$id" --reason "Settle $id." --repo sample --needs action --no-follow-ups >/dev/null || fail "hold failed"
   done
   long=$(jq -rn '("\u00e9" * 1996) + "end."')
   at=$(jq -rn '("\u00e9" * 4094) + "end."')
@@ -490,7 +490,7 @@ test_a_long_answer_is_recorded_whole_or_refused() {
 test_over_limit_refusal_alone_wakes_open_home() {
   local home over key
   home=$(page_home over-limit-wake)
-  captain "$home" hold over-only --title "over-only" --reason "Settle over-only." --repo sample --needs action >/dev/null || fail "hold failed"
+  captain "$home" hold over-only --title "over-only" --reason "Settle over-only." --repo sample --needs action --no-follow-ups >/dev/null || fail "hold failed"
   over=$(jq -rn '("\u00e9" * 4094) + "end.x"')
   [ "$(printf '%s' "$over" | wc -c | tr -d ' ')" = 8193 ] || fail "the test answer is not 8193 bytes"
   key="fm:testhome:over-only:1:$STAMP"
@@ -542,7 +542,7 @@ test_shape_is_kept_on_repeat_and_dropped_on_new_lifecycle() {
     | jq -c '.backlog.records[] | select(.id == "shaped") | {hold_needs, hold_options}')
   [ "$rec" = '{"hold_needs":"action","hold_options":["a","b"]}' ] || fail "a repeat hold dropped the shape: $rec"
   (cd "$home" && tasks-axi unhold shaped) >/dev/null || fail "could not unhold"
-  captain "$home" hold shaped --new-question --reason "captain must pick again" --needs action >/dev/null || fail "new hold failed"
+  captain "$home" hold shaped --new-question --reason "captain must pick again" --needs action --no-follow-ups >/dev/null || fail "new hold failed"
   rec=$(page_env "$home" env PATH="$home/fakebin:$PATH" FM_HOME="$home" "$ROOT/bin/fm-fleet-snapshot.sh" --contribution-input \
     | jq -c '.backlog.records[] | select(.id == "shaped") | {hold_needs, hold_options}')
   [ "$rec" = '{"hold_needs":"action","hold_options":[]}' ] || fail "a new hold lifecycle kept the old shape: $rec"
@@ -869,7 +869,7 @@ test_a_removed_date_clears_the_page_snooze() {
   fi
   FAKE_QUARTERDECK_CAPS=snooze captain "$home" hold dated --reason "captain revisits" >/dev/null \
     || fail "undated repeat hold failed"
-  today=$(date -u +%Y-%m-%d)
+  today=$(date +%Y-%m-%d)
   [ "$(jq -r '.snoozedUntil' <<<"$(page_item "$home" "$key")")" = "$today" ] \
     || fail "the page stayed snoozed on a live call: $(page_item "$home" "$key")"
   pass "a date set by the home is not read back, and removing it unsnoozes the item"

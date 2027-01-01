@@ -2109,6 +2109,111 @@ EOF
   pass "fm-project-mode: --branch-prefix resolves order-independently and defaults to the legacy fm/ prefix"
 }
 
+test_spawn_refuses_bare_keyed_pause_order() {
+  local rec home proj fakebin id out status=0 n=0 bad_spec good_spec wt
+  rec=$(make_home bare-pause-order)
+  IFS='|' read -r home proj fakebin <<EOF
+$rec
+EOF
+
+  # Fresh spawns whose own task order tells the worker to write `paused` with a
+  # [key=...] and no known [wait=...] or [look=...] tag are refused before start.
+  # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
+  for bad_spec in \
+    'open the pull request and write `paused [key=pr-ready]`. Do not merge.' \
+    'When the PR is open, append `paused [at=<epoch>] [key=pr-ready]: PR ready`.' \
+    'Append `paused: [key=pr-ready] PR open and ready` and stop.' \
+    'Append `paused [key=pr-ready] [wait=made-up]: PR open` and stop.'; do
+    n=$((n + 1))
+    id="bad-pause-$n"
+    write_brief "$home" "$id" direct-PR
+    printf '# Task\n## Captain'\''s intent\nFix the widget.\n\n## Firstmate spec\n%s\n\n# Definition of done\nDelivery contract: mode=direct-PR\n' \
+      "$bad_spec" > "$home/data/$id/brief.md"
+    status=0
+    out=$(run_spawn "$home" "$fakebin" "$id" "$proj" claude --mode direct-PR --yolo off) || status=$?
+    [ "$status" -ne 0 ] || fail "case $n: bare keyed pause order should be refused: $bad_spec"
+    assert_contains "$out" "bare keyed pause without a wait= tag" "case $n: refusal did not explain why"
+    assert_contains "$out" "done [at=<epoch>]: PR <url>" "case $n: refusal did not say to write done for a ready PR"
+    assert_contains "$out" "[wait=<whose turn>]" "case $n: refusal did not say how to write a real wait"
+    assert_absent "$home/data/$id/launch-brief.md" "case $n: refused brief was serialized"
+    assert_absent "$home/state/$id.meta" "case $n: refused spawn wrote task metadata"
+  done
+
+  # Legacy # Task brief (no ## Firstmate spec) is also refused on the same form.
+  id="bad-pause-legacy"
+  write_brief "$home" "$id" direct-PR
+  # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
+  printf '# Task\nOpen the pull request and write `paused [key=pr-ready]`. Do not merge.\n\n# Definition of done\nDelivery contract: mode=direct-PR\n' \
+    > "$home/data/$id/brief.md"
+  status=0
+  out=$(run_spawn "$home" "$fakebin" "$id" "$proj" claude --mode direct-PR --yolo off) || status=$?
+  [ "$status" -ne 0 ] || fail "legacy bare keyed pause order should be refused"
+  assert_contains "$out" "bare keyed pause without a wait= tag" "legacy refusal did not explain why"
+  assert_absent "$home/data/$id/launch-brief.md" "refused legacy brief was serialized"
+  assert_absent "$home/state/$id.meta" "refused legacy spawn wrote task metadata"
+
+  # Real waits with a known wait= or look= tag, or other verbs, or quotes only
+  # inside Captain's intent, are accepted (the refusing fake tmux still fails
+  # later, after launch-brief.md has been serialized).
+  n=0
+  # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
+  for good_spec in \
+    'Wait for our check with `paused [wait=check] [key=review]: second reading`.' \
+    'Wait for outside event with `paused [key=vendor] [wait=external]: waiting`.' \
+    'Wait for pictures with `paused [key=shots] [look=shots]: screenshots ready`.' \
+    'Declare a job wait with `paused [wait=job] [at=<epoch>]: tests running`.' \
+    'Ask with `needs-decision [key=pr-ready]: should we ship?`.' \
+    'The earlier job paused; open a ready PR and report `done [at=<epoch>]: PR <url>`.'; do
+    n=$((n + 1))
+    id="good-pause-$n"
+    write_brief "$home" "$id" direct-PR
+    # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
+    printf '# Task\n## Captain'\''s intent\nSaw `paused [key=pr-ready]` on an older run.\n\n## Firstmate spec\n%s\n\n# Definition of done\nDelivery contract: mode=direct-PR\n' \
+      "$good_spec" > "$home/data/$id/brief.md"
+    out=$(run_spawn "$home" "$fakebin" "$id" "$proj" claude --mode direct-PR --yolo off) || true
+    assert_not_contains "$out" "bare keyed pause without a wait= tag" \
+      "good case $n should be accepted ($good_spec): $out"
+    assert_present "$home/data/$id/launch-brief.md" \
+      "good case $n did not serialize launch-brief.md ($good_spec): $out"
+  done
+
+  # A running job with an older brief is NOT refused on --relaunch.
+  id="older-running"
+  write_brief "$home" "$id" direct-PR
+  # shellcheck disable=SC2016  # single quotes are deliberate: the backticks must stay literal
+  printf '# Task\n## Captain'\''s intent\nFix the widget.\n\n## Firstmate spec\nOpen the pull request and write `paused [key=pr-ready]`.\n\n# Definition of done\nDelivery contract: mode=direct-PR\n' \
+    > "$home/data/$id/brief.md"
+  wt="$home/wt-$id"
+  git -C "$proj" worktree add -q -b "fm/$id" "$wt" HEAD || fail "could not add relaunch worktree"
+  printf 'window=firstmate:fm-%s\nworktree=%s\nkind=ship\nharness=claude\nbackend=tmux\nmode=direct-PR\nyolo=off\nproject=%s\nbranch=fm/%s\n' \
+    "$id" "$wt" "$proj" "$id" > "$home/state/$id.meta"
+  mkdir -p "$TMP_ROOT/bare-pause-order/relaunch-bin"
+  cat > "$TMP_ROOT/bare-pause-order/relaunch-bin/tmux" <<SH
+#!/usr/bin/env bash
+case "\${1:-}" in
+  list-windows) printf 'fm-%s\n' "$id"; exit 0 ;;
+  display-message)
+    for a in "\$@"; do
+      case "\$a" in
+        *pane_current_command*) printf 'bash\n'; exit 0 ;;
+        *pane_current_path*) printf '%s\n' "$wt"; exit 0 ;;
+        *pane_tty*) printf ''; exit 0 ;;
+      esac
+    done
+    printf 'fakepane\n'; exit 0 ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$TMP_ROOT/bare-pause-order/relaunch-bin/tmux"
+  out=$(run_spawn "$home" "$TMP_ROOT/bare-pause-order/relaunch-bin" --relaunch "$id") || true
+  assert_not_contains "$out" "bare keyed pause without a wait= tag" \
+    "relaunch of a running job with an older brief was refused by the bare-pause check: $out"
+  assert_present "$home/data/$id/launch-brief.md" \
+    "relaunch of a running job with an older brief did not reach launch-brief serialization: $out"
+
+  pass "fm-spawn: fresh spawns refuse bare keyed pause orders and say what to write instead, while tagged waits and relaunches of older jobs pass"
+}
+
 test_ship_spawn_requires_a_valid_delivery_contract
 test_scout_and_secondmate_refuse_delivery_flags
 test_spawn_refuses_a_brief_mode_mismatch
@@ -2141,5 +2246,6 @@ test_pr_manual_is_refused_where_it_cannot_apply
 test_spawn_requires_the_brief_to_carry_the_registered_pr_text
 test_promotion_carries_the_pr_text_binding
 test_spawn_and_promote_require_filled_task_subsections
+test_spawn_refuses_bare_keyed_pause_order
 test_project_mode_resolves_branch_prefix
 echo "# all fm-task-delivery tests passed"

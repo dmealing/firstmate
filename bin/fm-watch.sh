@@ -3133,30 +3133,51 @@ paused_recheck_silent() {  # <window> <statusf> <key> <declaration> <status-age>
   printf '%s' "$declaration" > "$marker"
 }
 
-# Ask a ship or scout worker once to name the work it waits for, when its
-# "[wait=dependency]" pause names nothing (status_wait_is_unnamed). The question
+# Ask a ship or scout worker once whose turn it is, when its pause does not say
+# so (status_wait_turn_is_unsaid), or to name the work it waits for, when its
+# "[wait=dependency]" pause names nothing (status_wait_is_unnamed). A pause the
+# job's own instructions ordered is asked about like any other. The question
 # is an ordinary inbox record, so the inbox check above rings it. It names the
 # status line of the worker's last event before the wait: a repeated bare pause
 # is still the same wait, and the idempotent write never asks about it again.
 # <task>.inbox/.wait-asked holds that number so later polls stop here. A home
-# without the Plan has no `work-axi wait` to name a wait with and asks nothing.
-ask_unnamed_wait() {  # <task> <declared-wait-line>
-  local task=$1 meta="$STATE/$1.meta" kind before dir
-  status_wait_is_unnamed "$2" || return 0
+# without the Plan has no `work-axi wait`, so its question shows the line itself.
+ask_unnamed_wait() {  # <task> <declared-wait-line> [<window>]
+  local task=$1 win=${3:-} meta="$STATE/$1.meta" kind before dir why work check
+  local verb=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
+  if status_wait_turn_is_unsaid "$2"; then
+    why='whose turn it is'
+  elif status_wait_is_unnamed "$2"; then
+    why='what you wait for'
+  else
+    return 0
+  fi
   kind=$(fm_meta_get "$meta" kind)
   case "$kind" in ship|scout) ;; *) return 0 ;; esac
   [ -z "$(fm_meta_get "$meta" remote_host)" ] || return 0
-  before=$(awk -v verb="${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}" \
+  before=$(awk -v verb="$verb" \
     'NF && $1 != verb && $1 != verb ":" { n = NR } END { print n + 0 }' "$STATE/$task.status") || return 0
   dir=$(fm_task_inbox_dir "$STATE" "$task")
   [ "$(cat "$dir/.wait-asked" 2>/dev/null)" != "$before" ] || return 0
-  FM_PLAN_HOME_LABEL_TIMEOUT=5 fm_plan_home_label "$FM_HOME" "$DATA" >/dev/null || return 0
-  fm_task_inbox_write_idempotent "$STATE" "$task" "Your pause after line $before of your status file does not say what you wait for. Name it with one command, which also writes the pause line for you:
-  a job in the Plan: work-axi wait $task --on <its key> --until accepted|merged|live
-  anything else: work-axi wait $task --for \"<short name of the check>\"
-Then keep waiting. If you no longer wait, carry on with your task." >/dev/null || return 0
+  if [ -n "$win" ] && [ "$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null || true)" = dead ]; then
+    return 0
+  fi
+  if FM_PLAN_HOME_LABEL_TIMEOUT=5 fm_plan_home_label "$FM_HOME" "$DATA" >/dev/null; then
+    work="work-axi wait $task --on <its key> --until accepted|merged|live"
+    check="work-axi wait $task --for \"<short name of the check>\""
+  else
+    work="append \`$verb [wait=dependency] [at=<epoch>]: waiting for <its short name>\` to your status file"
+    check="append \`$verb [wait=check] [at=<epoch>]: waiting for <short name of the check>\` to your status file"
+  fi
+  fm_task_inbox_write_idempotent "$STATE" "$task" "Your pause after line $before of your status file does not say $why, so the captain could read it as a question. Say it now, even when your instructions ordered this pause:
+  finished work, or an open, ready pull request (not merging is never a reason to pause): append the \`done\` line your own instructions give for finished work instead (for example \`done [at=<epoch>]: PR <url>\`), and do not pause
+  our own check, such as a second reading or firstmate's yes: $check
+  other work: $work
+  something outside: append \`$verb [wait=external] [at=<epoch>]: <what you wait for>\` to your status file
+  the captain's answer: append \`needs-decision [at=<epoch>]: <the question>\` instead, because only a card asks the captain
+Unless you are done, keep waiting. If you no longer wait, carry on with your task." >/dev/null || return 0
   printf '%s\n' "$before" > "$dir/.wait-asked" || true
-  triage_log "asked $task to name what it waits for"
+  triage_log "asked $task to say $why"
 }
 
 # Absorb a stale pane under a declared external-wait pause (paused:) or a
@@ -3206,7 +3227,7 @@ handle_paused_stale() {  # <window> <task> <hash>
     triage_log "absorbed stale (parked on review, watched by fm-park.sh tick): $win"
     return 0
   fi
-  ask_unnamed_wait "$task" "$last"
+  ask_unnamed_wait "$task" "$last" "$win"
   pause_age=$(status_pause_age "$last" "$age" "$now")
   if status_is_paused "$last" && status_pause_is_overdue "$last" "$pause_age" "$now"; then
     detail="paused, wait overdue"
@@ -6320,7 +6341,7 @@ EOF
                   else
                     # First stable sight of an ordinary idle declaration. Later
                     # sights of this same hash use the cadence arm below.
-                    ask_unnamed_wait "$task" "$last"
+                    ask_unnamed_wait "$task" "$last" "$w"
                     surface_nonterminal_stale "$w" "$h" "$dialog"
                   fi
                 fi

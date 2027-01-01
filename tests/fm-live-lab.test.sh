@@ -674,7 +674,7 @@ assert_contains "$out" "gate: $W/home/data/" "up shows the gate path"
 assert_contains "$out" "then message the worker to resume" "up explains the release message"
 worker_id=$(sed -n 's/^worker_id=//p' "$W/.fm-live-lab")
 brief=$(<"$W/home/data/$worker_id/brief.md")
-assert_contains "$brief" "append one paused status line naming the gate file" "worker declares its wait"
+assert_contains "$brief" "append one paused [wait=external] status line naming the gate file" "worker declares its wait"
 assert_contains "$brief" "and end your turn" "worker ends its waiting turn"
 assert_contains "$brief" "Do not poll or sleep in a foreground command" "worker does not run a blocking wait"
 assert_contains "$brief" "When a later message resumes you, check that" "worker checks the gate after a message"
