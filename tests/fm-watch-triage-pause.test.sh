@@ -2422,6 +2422,7 @@ test_a_pause_without_a_turn_is_asked_once() {
   assert_grep 'whose turn it is' "$note" "the question does not ask whose turn it is"
   assert_grep 'work-axi wait until --for "<short name of the check>"' "$note" "the question does not show how to name our own check"
   assert_grep 'even when your instructions ordered this pause' "$note" "the question leaves an ordered pause out"
+  assert_grep 'done [at=<epoch>]: PR <url>' "$note" "the question does not offer done for finished work"
   unnamed_wait_poll "$dir"
   [ "$(questions_asked "$dir")" = 1 ] || fail "the same pause was asked about again"
   # Without the Plan there is no work-axi, so the question shows the line itself.

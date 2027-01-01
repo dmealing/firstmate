@@ -3168,11 +3168,12 @@ ask_unnamed_wait() {  # <task> <declared-wait-line>
     check="append \`$verb [wait=check] [at=<epoch>]: waiting for <short name of the check>\` to your status file"
   fi
   fm_task_inbox_write_idempotent "$STATE" "$task" "Your pause after line $before of your status file does not say $why, so the captain could read it as a question. Say it now, even when your instructions ordered this pause:
+  finished work, or an open, ready pull request (not merging is never a reason to pause): append \`done [at=<epoch>]: PR <url>\` instead (add \`checks green\` for no-mistakes; a scout names its report), and do not pause
   our own check, such as a second reading or firstmate's yes: $check
   other work: $work
   something outside: append \`$verb [wait=external] [at=<epoch>]: <what you wait for>\` to your status file
   the captain's answer: append \`needs-decision [at=<epoch>]: <the question>\` instead, because only a card asks the captain
-Then keep waiting. If you no longer wait, carry on with your task." >/dev/null || return 0
+Unless you are done, keep waiting. If you no longer wait, carry on with your task." >/dev/null || return 0
   printf '%s\n' "$before" > "$dir/.wait-asked" || true
   triage_log "asked $task to say $why"
 }
