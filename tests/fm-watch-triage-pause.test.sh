@@ -2501,7 +2501,7 @@ test_bare_pause_with_ready_pr_is_done_and_not_asked() {
   got=$(last_status_line "$dir/state/until.status")
   assert_contains "$got" "paused [key=pr-ready]" "closed unmerged PR must not turn bare pause into done"
 
-  # A merged PR is still finished work: not on hold, not asked.
+  # A merged PR is still finished work for a pause written before the merge.
   rm -f "$dir/data/until/contributions.json"
   printf 'fm-pr-poll-merge-notified-v1\ngithub\ngithub.com\nexample/sample\n42\n' > "$dir/state/until.pr-poll-merge-notified"
   got=$(last_status_line "$dir/state/until.status")
@@ -2510,6 +2510,12 @@ test_bare_pause_with_ready_pr_is_done_and_not_asked() {
   rm -f "$dir/state/until.inbox"/*.msg "$dir/state/until.inbox/.wait-asked"
   unnamed_wait_poll "$dir"
   [ "$(questions_asked "$dir")" = 0 ] || fail "worker with a merged PR was asked a question"
+  # A pause written AFTER the merge (for example waiting for a post-merge deploy
+  # window) must stay paused rather than being rewritten for the merged PR.
+  local post_pause='paused [at=4000000000]: waiting for deploy window'
+  rewrite_wait "$dir" "done [at=100]: PR $pr checks green"$'\n'"$post_pause"
+  assert_equals "$post_pause" "$(last_status_line "$dir/state/until.status")" \
+    "post-merge pause was rewritten to done for the already-merged PR"
   rm -f "$dir/state/until.pr-poll-merge-notified"
 
   # A pause that declares a time, or names another PR, keeps its words.

@@ -55,7 +55,7 @@
 # mode the pre-validation `done: {summary}` is the pipeline handoff and is
 # not gated; only the later CI-ready `done: PR <url> checks green` is, or on a
 # Gerrit project the later `done: PR <change url> published for review`, or a
-# note that is only `PR <url>` (a pause read as done). The
+# raw pause read as done (a worker-written `done: PR <url>` stays ungated). The
 # named head is the worker copy's HEAD, except that a done naming the task's
 # recorded pr= passes when the forge holds that head: a forge-reported
 # pr_head= in no-mistakes mode, or a recorded merge
@@ -1096,18 +1096,22 @@ fm_dod_accept_external_review_done() {  # <worktree> <project> <line> <meta>
 }
 
 # 0 when this ship done: is one the named-head gate must accept or refuse.
-# no-mistakes pre-validation done: is the pipeline handoff and is not gated.
+# no-mistakes pre-validation done: is the pipeline handoff and is not gated,
+# except when <status-file>'s raw last crew line was a pause read as done.
 # Empty mode is treated as no-mistakes, the unregistered-project default.
-fm_dod_should_gate_ship_done() {  # <kind> <mode> <line>
-  local note
+fm_dod_should_gate_ship_done() {  # <kind> <mode> <line> [<status-file>]
+  local note raw norm=''
   [ "$1" = ship ] || return 1
   [ "$(status_line_verb "$3")" = "done" ] || return 1
   note=$(status_line_note "$3")
   case "$2" in
     direct-PR|local-only) return 0 ;;
     no-mistakes|'')
-      fm_dod_note_reports_ci_ready "$note" || fm_dod_note_reports_published_change "$note" \
-        || fm_dod_ready_note_url "$note" >/dev/null ;;
+      if fm_dod_note_reports_ci_ready "$note" || fm_dod_note_reports_published_change "$note"; then
+        return 0
+      fi
+      [ -n "${4:-}" ] && raw=$(last_crew_status_line "$4" raw) && status_is_paused "$raw" \
+        && status_ready_pr_done_line "$4" "$raw" norm && [ "$norm" = "$3" ] ;;
     *) return 1 ;;
   esac
 }
@@ -1408,8 +1412,14 @@ fm_dod_named_head_reachable_outside_worktree() {  # <worktree> <project> <mode> 
 # pr_head=, and the merge-notified marker; <meta> may be a captured copy
 # (bin/fm-fleet-snapshot.sh), so the marker is read from <state>.
 fm_dod_accept_ship_done() {  # <kind> <mode> <worktree> <project> <line> [<state> <id> <meta> [control-locked|meta-locked] [<pinned-meta-copy>]]
-  local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url sha gerrit captured=''
-  fm_dod_should_gate_ship_done "$kind" "$mode" "$line" || return 0
+  local kind=$1 mode=$2 wt=$3 project=$4 line=$5 state=${6:-} id=${7:-} meta=${8:-} url sha gerrit captured='' status_file=''
+  if [ -n "$state" ] && [ -n "$id" ]; then
+    case ${FM_CREW_STATE_STATUS_OVERRIDE:-} in
+      "$id.status"|*/"$id.status") status_file=$FM_CREW_STATE_STATUS_OVERRIDE ;;
+      *) status_file="$state/$id.status" ;;
+    esac
+  fi
+  fm_dod_should_gate_ship_done "$kind" "$mode" "$line" "$status_file" || return 0
   if [ "$mode" = local-only ] && [ -n "$meta" ]; then
     captured=$(cat "$meta") || return 1
     if [ "$(fm_dod_meta_value "$meta" worktree)" != "$wt" ] \

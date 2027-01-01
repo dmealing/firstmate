@@ -3142,8 +3142,8 @@ paused_recheck_silent() {  # <window> <statusf> <key> <declaration> <status-age>
 # is still the same wait, and the idempotent write never asks about it again.
 # <task>.inbox/.wait-asked holds that number so later polls stop here. A home
 # without the Plan has no `work-axi wait`, so its question shows the line itself.
-ask_unnamed_wait() {  # <task> <declared-wait-line>
-  local task=$1 meta="$STATE/$1.meta" kind before dir why work check
+ask_unnamed_wait() {  # <task> <declared-wait-line> [<window>]
+  local task=$1 win=${3:-} meta="$STATE/$1.meta" kind before dir why work check
   local verb=${FM_CLASSIFY_PAUSED_VERB:-$FM_CLASSIFY_PAUSED_VERB_DEFAULT}
   if status_wait_turn_is_unsaid "$2"; then
     why='whose turn it is'
@@ -3155,6 +3155,9 @@ ask_unnamed_wait() {  # <task> <declared-wait-line>
   kind=$(fm_meta_get "$meta" kind)
   case "$kind" in ship|scout) ;; *) return 0 ;; esac
   [ -z "$(fm_meta_get "$meta" remote_host)" ] || return 0
+  if [ -n "$win" ] && [ "$(fm_backend_agent_alive "$(window_backend "$win")" "$win" 2>/dev/null || true)" = dead ]; then
+    return 0
+  fi
   before=$(awk -v verb="$verb" \
     'NF && $1 != verb && $1 != verb ":" { n = NR } END { print n + 0 }' "$STATE/$task.status") || return 0
   dir=$(fm_task_inbox_dir "$STATE" "$task")
@@ -3224,7 +3227,7 @@ handle_paused_stale() {  # <window> <task> <hash>
     triage_log "absorbed stale (parked on review, watched by fm-park.sh tick): $win"
     return 0
   fi
-  ask_unnamed_wait "$task" "$last"
+  ask_unnamed_wait "$task" "$last" "$win"
   pause_age=$(status_pause_age "$last" "$age" "$now")
   if status_is_paused "$last" && status_pause_is_overdue "$last" "$pause_age" "$now"; then
     detail="paused, wait overdue"
@@ -6338,7 +6341,7 @@ EOF
                   else
                     # First stable sight of an ordinary idle declaration. Later
                     # sights of this same hash use the cadence arm below.
-                    ask_unnamed_wait "$task" "$last"
+                    ask_unnamed_wait "$task" "$last" "$w"
                     surface_nonterminal_stale "$w" "$h" "$dialog"
                   fi
                 fi

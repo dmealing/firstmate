@@ -36,7 +36,18 @@ test_pause_read_as_done_keeps_the_named_head_check() {
   assert_equals "done: PR $pr" "$line" "the ready pause was not read as done"
   accept_done ship no-mistakes "$wt" "$repo" "$line" "$state" paused "$state/paused.meta" >/dev/null || rc=$?
   [ "$rc" -eq 1 ] || fail "unpushed commits were accepted as done through a pause (exit $rc)"
-  pass "a pause read as done is refused while its head is unpushed"
+
+  # A worker-written `done: PR <url>` (without `checks green`) stays ungated in
+  # no-mistakes and empty mode, matching main; only a raw pause read as done
+  # triggers the extra named-head check.
+  printf 'done: PR %s\n' "$pr" > "$state/paused.status"
+  line=$(last_status_line "$state/paused.status")
+  assert_equals "done: PR $pr" "$line" "worker-written done line changed unexpectedly"
+  accept_done ship no-mistakes "$wt" "$repo" "$line" "$state" paused "$state/paused.meta" \
+    || fail "worker-written done: PR <url> in no-mistakes mode was unexpectedly gated"
+  accept_done ship '' "$wt" "$repo" "$line" "$state" paused "$state/paused.meta" \
+    || fail "worker-written done: PR <url> in empty mode was unexpectedly gated"
+  pass "a pause read as done is refused while its head is unpushed, while a worker-written done: PR <url> stays ungated"
 }
 
 test_scout_done_is_not_gated() {

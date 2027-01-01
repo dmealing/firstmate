@@ -1539,11 +1539,13 @@ test_clear_spares_busy_live_and_reports_dead_before_marker() {
   set_busy "$home" busy-deploy busy
   seed_merged_ship "$home" idle-done 43 "$((now - 7000))"
 
-  for id in dead-working dead-paused; do
-    seed_merged_ship "$home" "$id" "$([ "$id" = dead-working ] && echo 44 || echo 45)" "$((now - 60))"
-    printf '%s [at=%s]: deploying\n' "${id#dead-}" "$((now - 600))" >> "$home/state/$id.status"
-    fm_touch_epoch "$((now - 600))" "$home/state/$id.status"
-  done
+  seed_merged_ship "$home" dead-working 44 "$((now - 60))"
+  printf 'working [at=%s]: deploying\n' "$((now - 600))" >> "$home/state/dead-working.status"
+  fm_touch_epoch "$((now - 600))" "$home/state/dead-working.status"
+
+  seed_merged_ship "$home" dead-paused 45 "$((now - 60))"
+  printf 'paused [wait=job] [at=%s]: deploying\n' "$((now - 600))" >> "$home/state/dead-paused.status"
+  fm_touch_epoch "$((now - 600))" "$home/state/dead-paused.status"
 
   out=$(run_clear_sweep "$home" FM_FAKE_WINDOWS="fm-busy-deploy fm-idle-done" \
     FM_FAKE_PANE_CMD="claude") || fail "clear sweep failed: $out"

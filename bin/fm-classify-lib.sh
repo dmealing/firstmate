@@ -442,15 +442,72 @@ status_note_url_words() {  # <note>
   done
 }
 
+# 0 when <status-file> line <line> was written after a recorded merge marker
+# for <url> in <state-dir>. A pause written after the PR already merged (for
+# example waiting for a post-merge deploy window) must stay paused rather than
+# being read as done for the already-merged PR.
+_fm_status_after_pr_merge() {  # <state-dir> <task> <url> <status-file> <line>
+  local __fm_am_state=$1 __fm_am_task=$2 __fm_am_url=$3 __fm_am_f=$4 __fm_am_line=$5
+  local __fm_am_notified='' __fm_am_land='' __fm_am_marker='' __fm_am_v __fm_am_a __fm_am_b __fm_am_c __fm_am_d __fm_am_u
+  local __fm_am_at='' __fm_am_mepoch='' __fm_am_l
+  if [ -f "$__fm_am_state/$__fm_am_task.pr-poll-merge-notified" ] \
+    && [ ! -L "$__fm_am_state/$__fm_am_task.pr-poll-merge-notified" ] \
+    && [ -r "$__fm_am_state/$__fm_am_task.pr-poll-merge-notified" ]; then
+    if { IFS= read -r __fm_am_v && IFS= read -r __fm_am_a && IFS= read -r __fm_am_b && IFS= read -r __fm_am_c && IFS= read -r __fm_am_d; } \
+      < "$__fm_am_state/$__fm_am_task.pr-poll-merge-notified" 2>/dev/null; then
+      if [ "$__fm_am_v" = fm-pr-poll-merge-notified-v1 ]; then
+        case "$__fm_am_a" in
+          github)  __fm_am_u="https://$__fm_am_b/$__fm_am_c/pull/$__fm_am_d" ;;
+          gitlab)  __fm_am_u="https://$__fm_am_b/$__fm_am_c/-/merge_requests/$__fm_am_d" ;;
+          gerrit)  __fm_am_u="https://$__fm_am_b/c/$__fm_am_c/+/$__fm_am_d" ;;
+          forgejo) __fm_am_u="https://$__fm_am_b/$__fm_am_c/pulls/$__fm_am_d" ;;
+          *)       __fm_am_u='' ;;
+        esac
+        [ -n "$__fm_am_u" ] && [ "$__fm_am_u" = "$__fm_am_url" ] \
+          && __fm_am_notified="$__fm_am_state/$__fm_am_task.pr-poll-merge-notified"
+      fi
+    fi
+  fi
+  if [ -f "$__fm_am_state/$__fm_am_task.review-park-land" ] \
+    && [ ! -L "$__fm_am_state/$__fm_am_task.review-park-land" ] \
+    && [ -r "$__fm_am_state/$__fm_am_task.review-park-land" ]; then
+    while IFS= read -r __fm_am_l || [ -n "$__fm_am_l" ]; do
+      [ "$__fm_am_l" = "pr=$__fm_am_url" ] && __fm_am_land="$__fm_am_state/$__fm_am_task.review-park-land"
+    done < "$__fm_am_state/$__fm_am_task.review-park-land"
+  fi
+  if [ -n "$__fm_am_notified" ] && [ -n "$__fm_am_land" ]; then
+    if [ "$__fm_am_land" -ot "$__fm_am_notified" ]; then
+      __fm_am_marker=$__fm_am_land
+    else
+      __fm_am_marker=$__fm_am_notified
+    fi
+  else
+    __fm_am_marker=${__fm_am_notified:-$__fm_am_land}
+  fi
+  [ -n "$__fm_am_marker" ] || return 1
+  if _fm_status_at_epoch "$__fm_am_line" __fm_am_at; then
+    __fm_am_mepoch=$(stat -c %Y "$__fm_am_marker" 2>/dev/null || stat -f %m "$__fm_am_marker" 2>/dev/null || true)
+    case "$__fm_am_mepoch" in
+      ''|*[!0-9]*) ;;
+      *)
+        [ "$__fm_am_at" -gt "$__fm_am_mepoch" ] && return 0
+        [ "$__fm_am_at" -lt "$__fm_am_mepoch" ] && return 1
+        ;;
+    esac
+  fi
+  [ "$__fm_am_f" -nt "$__fm_am_marker" ]
+}
+
 # 0 when the task owning <status-file> has <url> locally recorded as a ready pull
-# request, open or since merged: state/<task>.meta `pr=` (recorded by
-# bin/fm-pr-check.sh, which refuses drafts) or an observed record in
-# data/<task>/contributions.json. A record there that is draft, closed without
-# merging, or retired overrides both. Secondmates, scouts, and lanes parked on
-# review (state/<task>.review-park) never match. Pure local read, no network.
-status_pr_is_ready() {  # <status-file> <url>
+# request, open or since merged (when optional <line> was not written after the
+# merge marker): state/<task>.meta `pr=` (recorded by bin/fm-pr-check.sh, which
+# refuses drafts) or an observed record in data/<task>/contributions.json. A
+# record there that is draft, closed without merging, or retired overrides both.
+# Secondmates, scouts, and lanes parked on review (state/<task>.review-park)
+# never match. Pure local read, no network.
+status_pr_is_ready() {  # <status-file> <url> [<line>]
   local __fm_rp_f=$1 __fm_rp_url=$2 __fm_rp_state __fm_rp_task __fm_rp_meta __fm_rp_data='' __fm_rp_contrib
-  local __fm_rp_kind='' __fm_rp_meta_pr='' __fm_rp_line __fm_rp_verdict=''
+  local __fm_rp_kind='' __fm_rp_meta_pr='' __fm_rp_line __fm_rp_verdict='' __fm_rp_mtime_f=$1
   case "$__fm_rp_f" in *.status) ;; *) return 1 ;; esac
   __fm_rp_task=${__fm_rp_f##*/}
   __fm_rp_task=${__fm_rp_task%.status}
@@ -461,12 +518,16 @@ status_pr_is_ready() {  # <status-file> <url>
   if [ -n "${FM_CREW_STATE_STATUS_OVERRIDE:-}" ] && [ "$__fm_rp_f" = "$FM_CREW_STATE_STATUS_OVERRIDE" ]; then
     __fm_rp_state="${FM_STATE_OVERRIDE:-${FM_HOME:+$FM_HOME/state}}"
     [ -n "$__fm_rp_state" ] || __fm_rp_state=${__fm_rp_f%/*}
+    [ ! -f "$__fm_rp_state/$__fm_rp_task.status" ] || __fm_rp_mtime_f="$__fm_rp_state/$__fm_rp_task.status"
     case "${FM_CREW_STATE_META_OVERRIDE:-}" in
       "$__fm_rp_task.meta"|*/"$__fm_rp_task.meta") __fm_rp_meta=$FM_CREW_STATE_META_OVERRIDE ;;
       *) __fm_rp_meta="$__fm_rp_state/$__fm_rp_task.meta" ;;
     esac
   fi
   [ ! -f "$__fm_rp_state/$__fm_rp_task.review-park" ] || return 1
+  if [ "$#" -ge 3 ] && _fm_status_after_pr_merge "$__fm_rp_state" "$__fm_rp_task" "$__fm_rp_url" "$__fm_rp_mtime_f" "$3"; then
+    return 1
+  fi
   if [ -f "$__fm_rp_meta" ] && [ ! -L "$__fm_rp_meta" ] && [ -r "$__fm_rp_meta" ]; then
     while IFS= read -r __fm_rp_line || [ -n "$__fm_rp_line" ]; do
       case "$__fm_rp_line" in
@@ -543,7 +604,7 @@ status_ready_pr_done_line() {  # <status-file> <line> <out-var>
     __fm_rpd_pr=$__fm_rpd_word
   done <<< "$(status_note_url_words "$__fm_rpd_note")"
   [ -n "$__fm_rpd_pr" ] || _fm_status_reported_pr_before "$1" "$__fm_rpd_line" __fm_rpd_pr
-  [ -n "$__fm_rpd_pr" ] && status_pr_is_ready "$1" "$__fm_rpd_pr" || return 1
+  [ -n "$__fm_rpd_pr" ] && status_pr_is_ready "$1" "$__fm_rpd_pr" "$__fm_rpd_line" || return 1
   if _fm_status_at_epoch "$__fm_rpd_line" __fm_rpd_epoch; then
     printf -v "$3" 'done [at=%s]: PR %s' "$__fm_rpd_epoch" "$__fm_rpd_pr"
   else
