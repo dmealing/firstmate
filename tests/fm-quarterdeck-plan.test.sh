@@ -931,6 +931,79 @@ test_sync_refusal_lifts_hold_and_wakes_main_while_exit1_keeps_hold() {
   pass "sync lifts the hold and wakes main on an explicit refusal, while exit 1 keeps the hold for retry"
 }
 
+test_list_refused_hold_leaves_plan_and_list_unchanged() {
+  local home before out
+  home=$(plan_home list-refuse-hold work-a work-b)
+  add_work "$home" work-a
+  add_work "$home" work-b
+  in_plan "$home" run_list_command hold work-b --kind parked --reason "earlier pause" --until 2099-01-01 >/dev/null \
+    || fail "setting the earlier pause on work-b failed"
+  before=$(cat "$home/data/backlog.md")
+
+  for id in work-a work-b; do
+    ! out=$(in_plan "$home" run_list_command hold "$id" --kind parked --reason "wait (for move)" --until 2099-02-01 2>&1) \
+      || fail "hold with parentheses succeeded on $id: $out"
+    assert_contains "$out" "parentheses" "parentheses refusal unclear on $id: $out"
+
+    ! out=$(in_plan "$home" run_list_command hold "$id" --kind parked --reason $'line one\nline two' --until 2099-02-01 2>&1) \
+      || fail "hold with newline succeeded on $id: $out"
+    assert_contains "$out" "single line" "newline refusal unclear on $id: $out"
+
+    ! out=$(in_plan "$home" run_list_command hold "$id" --kind parked --reason "typo flag" --untill 2099-02-01 2>&1) \
+      || fail "hold with unknown flag succeeded on $id: $out"
+    assert_contains "$out" "--untill" "unknown flag refusal unclear on $id: $out"
+
+    ! out=$(in_plan "$home" run_list_command hold "$id" --kind parked --reason "extra arg" --until 2099-02-01 extra-arg 2>&1) \
+      || fail "hold with extra arg succeeded on $id: $out"
+    assert_contains "$out" "extra-arg" "extra argument refusal unclear on $id: $out"
+  done
+
+  assert_equals "$before" "$(cat "$home/data/backlog.md")" "a list-refused hold changed backlog.md"
+  [ -z "$(plan_open_holds "$home" work-a)" ] || fail "a list-refused hold reached the Plan for work-a"
+  assert_equals "earlier pause" "$(plan_open_holds "$home" work-b)" "a list-refused hold replaced the earlier Plan hold on work-b"
+  [ ! -s "$home/state/plan-waiting.jsonl" ] || fail "a list-refused hold queued a Plan retry"
+
+  in_plan "$home" run_list_command hold work-a --kind parked --reason "valid pause" --until 2099-02-01 >/dev/null \
+    || fail "valid hold after refusals failed"
+  assert_equals "valid pause" "$(plan_open_holds "$home" work-a)" "valid hold was not saved to the Plan"
+  assert_contains "$(tasks_in "$home" show work-a --full)" "hold_reason: valid pause" "valid hold was not saved to the list"
+  pass "a hold the list refuses fails before touching the Plan, preserving both lists with and without an earlier hold"
+}
+
+test_external_hold_without_until_or_dependency_is_refused() {
+  local home before out
+  # 1. With questions=plan
+  home=$(plan_home ext-hold-plan work-a work-b)
+  add_work "$home" work-a
+  add_work "$home" work-b
+  before=$(cat "$home/data/backlog.md")
+  ! out=$(in_plan "$home" run_list_command hold work-a --kind external --reason "waiting on vendor" 2>&1) \
+    || fail "external hold without --until or dependency succeeded: $out"
+  assert_contains "$out" "--until" "external hold refusal omitted --until: $out"
+  assert_contains "$out" "needs" "external hold refusal omitted task dependency option: $out"
+  assert_equals "$before" "$(cat "$home/data/backlog.md")" "refused external hold changed backlog.md"
+  [ -z "$(plan_open_holds "$home" work-a)" ] || fail "refused external hold reached the Plan"
+
+  # Giving --until succeeds and saves to Plan and list.
+  in_plan "$home" run_list_command hold work-a --kind external --reason "waiting on vendor" --until 2099-02-01 >/dev/null \
+    || fail "external hold with --until failed"
+  assert_equals "waiting on vendor" "$(plan_open_holds "$home" work-a)" "external hold with --until was not saved to Plan"
+
+  # Waiting on another task allows external hold without --until.
+  tasks_in "$home" block work-b --by work-a >/dev/null || fail "blocking work-b failed"
+  in_plan "$home" run_list_command hold work-b --kind external --reason "waiting on work-a" >/dev/null \
+    || fail "external hold on blocked task failed"
+
+  # 2. Without questions=plan, undated external hold with no dependency is still refused.
+  sed -i.bak '/^questions=/d' "$home/config/quarterdeck"
+  add_work "$home" work-c
+  ! out=$(in_plan "$home" run_list_command hold work-c --kind external --reason "no end" 2>&1) \
+    || fail "external hold without questions=plan succeeded with no end: $out"
+  assert_contains "$out" "--until" "external hold refusal without questions=plan omitted --until: $out"
+  assert_contains "$out" "block" "external hold refusal without questions=plan omitted block option: $out"
+  pass "external hold without --until and without a waiting task is refused at once naming both ways"
+}
+
 test_question_lands_on_its_work
 test_marked_answer_needs_words
 test_question_row_uses_its_origin
@@ -966,4 +1039,6 @@ test_a_refusal_leaves_the_text_as_it_was
 test_a_question_only_the_page_refuses_leaves_the_plan
 test_question_with_origin_adds_no_plan_task
 test_sync_refusal_lifts_hold_and_wakes_main_while_exit1_keeps_hold
+test_list_refused_hold_leaves_plan_and_list_unchanged
+test_external_hold_without_until_or_dependency_is_refused
 require_no_writes_outside_quarterdeck_home

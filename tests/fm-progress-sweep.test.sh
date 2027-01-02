@@ -152,7 +152,7 @@ seed_quiet() {  # <home>
   add_inflight "$1" held %94 "needs-decision [at=$OLD]: which route"
   axi "$1" hold held --kind captain --reason "route choice is the captain's"
   axi "$1" add gate "Gate the blocked row" --repo demo
-  axi "$1" hold gate --kind external --reason "upstream release"
+  axi "$1" hold gate --kind external --reason "upstream release" --until 2099-01-01
   add_inflight "$1" blocked %95 "blocked [at=$OLD]: needs the gate first"
   axi "$1" block blocked --by gate
 }
@@ -2168,7 +2168,7 @@ test_recover_leaves_real_waits_and_stops_alone() {
   : > "$home/state/w.control-parked"
   assert_left_alone "$home" w "a deliberately stopped worker"
   rm -f "$home/state/w.control-parked"
-  axi "$home" hold w --kind external --reason "upstream"
+  axi "$home" hold w --kind external --reason "upstream" --until 2099-01-01
   assert_left_alone "$home" w "a held item"
   pass "recover: real waits, active work, deliberate stops, and holds are never restarted"
 }

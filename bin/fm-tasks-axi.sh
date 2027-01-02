@@ -104,11 +104,18 @@
 #     everything unchanged and printing the exact `bin/fm-captain-hold.sh`
 #     command to use; a pause hold (`hold_kind = parked`) that asks nothing is
 #     unaffected;
-#   - with questions in the Plan (docs/quarterdeck.md), a `hold` of kind parked,
-#     future or external that names nothing to end it: a later day in `--until`,
-#     or, except for external, the captain's own words in `--asked`. The hold is
-#     then saved to the Plan with that end as well; `--asked` is not given to
-#     tasks-axi. A `load` or captain hold needs neither;
+#   - a `hold` that tasks-axi would refuse (unknown flags, extra arguments,
+#     missing or blank --reason, parentheses or a line break in --reason,
+#     invalid --kind or --until), so no refused hold is ever written to the
+#     Plan;
+#   - a `hold --kind external` without `--until` and without a task it waits
+#     for (either `blocked_by` in the backlog or a Plan dependency), naming
+#     both ways to give it an end;
+#   - with questions in the Plan (docs/quarterdeck.md), a `hold` of kind parked
+#     or future that names nothing to end it: a later day in `--until`, or the
+#     captain's own words in `--asked`. The hold is then saved to the Plan with
+#     that end as well; `--asked` is not given to tasks-axi. A `load` or
+#     captain hold needs neither;
 #   - a data directory that cannot be resolved, or whose backend configuration
 #     cannot be read (bin/fm-tasks-axi-lib.sh owns that diagnostic);
 #   - a markdown `<data>/backlog.md` that is itself a symlink, because the
@@ -443,41 +450,129 @@ case "${1:-}" in
     ;;
 esac
 
-# With questions in the Plan a pause names what ends it, and is saved there too.
+# 0 when <id> waits for another task in this backlog (`blocked_by`) or the Plan (`needs`).
+hold_waits_for_task() {  # <task-id>
+  local show blocked_by
+  if show=$(fm_backlog_row_show "$DATA" "$1" 2>/dev/null); then
+    blocked_by=$(printf '%s\n' "$show" | sed -n 's/^  blocked_by: *//p' | head -1)
+    case "$blocked_by" in
+      ''|none|-|'"-"'|'""') ;;
+      *) return 0 ;;
+    esac
+  fi
+  if fm_plan_home_label "$FM_HOME" "$DATA" >/dev/null 2>&1 && fm_plan_show "$1" 2>/dev/null; then
+    jq -e '(.needs // [] | length) > 0' <<<"$FM_PLAN_JSON" >/dev/null 2>&1 && return 0
+  fi
+  return 1
+}
+
+# Validate `hold` before touching the Plan, so a hold tasks-axi would refuse
+# never lands in the Plan. With questions in the Plan, a pause also names what
+# ends it and is saved there first.
 PLAN_HOLD=()
-if [ "${ARGS[0]:-}" = hold ] && [ "$guard_help" = 0 ] && [ -n "$guard_id" ] \
-  && fm_quarterdeck_questions_in_plan "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"; then
-  case "${guard_kind:-parked}" in
-    parked|future|external)
-      hold_until='' hold_asked='' hold_next=''
-      kept_args=()
-      for arg in "${ARGS[@]}"; do
-        case "$hold_next:$arg" in
-          asked:*) hold_asked=$arg hold_next=''; continue ;;
-          until:*) hold_until=$arg hold_next='' ;;
-          :--asked) hold_next=asked; continue ;;
-          :--asked=*) hold_asked=${arg#*=}; continue ;;
-          :--until) hold_next=until ;;
-          :--until=*) hold_until=${arg#*=} ;;
-        esac
+if [ "${ARGS[0]:-}" = hold ] && [ "$guard_help" = 0 ]; then
+  hold_questions_plan=0
+  ! fm_quarterdeck_questions_in_plan "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" || hold_questions_plan=1
+  hold_id='' hold_reason='' hold_reason_given=0 hold_kind='' hold_until=''
+  hold_asked='' hold_asked_given=0 hold_next='' hold_after_dash=0
+  kept_args=(hold)
+  for arg in "${ARGS[@]:1}"; do
+    if [ -n "$hold_next" ]; then
+      case "$hold_next" in
+        --reason) hold_reason=$arg hold_reason_given=1; kept_args+=("$arg") ;;
+        --until) hold_until=$arg; kept_args+=("$arg") ;;
+        --kind) hold_kind=$arg; kept_args+=("$arg") ;;
+        --backend) kept_args+=("$arg") ;;
+        --asked) hold_asked=$arg hold_asked_given=1 ;;
+      esac
+      hold_next=''
+      continue
+    fi
+    if [ "$hold_after_dash" = 1 ]; then
+      if [ -z "$hold_id" ]; then
+        hold_id=$arg
         kept_args+=("$arg")
-      done
-      ARGS=("${kept_args[@]}")
-      if [ -z "$hold_until" ] && { [ -z "$hold_asked" ] || [ "$guard_kind" = external ]; }; then
-        hold_words=''
-        [ "$guard_kind" = external ] || hold_words=', or --asked "<their words>" when the captain asked for it'
-        fail "a hold needs what ends it: --until YYYY-MM-DD, the day the work is looked at again$hold_words; when it waits for another task, use: work-axi needs $guard_id <other task>"
+      else
+        fail "hold takes one task id; unexpected argument: $arg"
       fi
-      [ -z "$hold_until" ] || [[ "$hold_until" > "$(date +%Y-%m-%d)" ]] || fail "--until $hold_until has come already: give a later day"
-      PLAN_HOLD=(work-hold "$guard_id" "$guard_reason" --kind "${guard_kind:-parked}")
-      [ -z "$hold_until" ] || PLAN_HOLD+=(--until "$hold_until")
-      if [ -n "$hold_asked" ]; then
-        PLAN_HOLD+=(--asked "$hold_asked")
-      elif [ "${guard_kind:-parked}" = parked ]; then
-        PLAN_HOLD+=(--stopped-by-team)
-      fi
-      ;;
-  esac
+      continue
+    fi
+    case "$arg" in
+      --) hold_after_dash=1; kept_args+=("$arg") ;;
+      --reason|--until|--kind|--backend) hold_next=$arg; kept_args+=("$arg") ;;
+      --asked) hold_next=--asked ;;
+      --reason=*) hold_reason=${arg#*=} hold_reason_given=1; kept_args+=("$arg") ;;
+      --until=*) hold_until=${arg#*=}; kept_args+=("$arg") ;;
+      --kind=*) hold_kind=${arg#*=}; kept_args+=("$arg") ;;
+      --backend=*) kept_args+=("$arg") ;;
+      --asked=*) hold_asked=${arg#*=} hold_asked_given=1 ;;
+      --json) kept_args+=("$arg") ;;
+      -*) fail "unknown flag for hold: $arg" ;;
+      *)
+        if [ -z "$hold_id" ]; then
+          hold_id=$arg
+          kept_args+=("$arg")
+        else
+          fail "hold takes one task id; unexpected argument: $arg"
+        fi
+        ;;
+    esac
+  done
+  [ -z "$hold_next" ] || fail "$hold_next needs a value"
+  [ -n "$hold_id" ] || fail "hold needs a task id"
+  [ "$hold_reason_given" = 1 ] || fail "--reason <text> is required"
+  case "$hold_reason" in *[![:space:]]*) ;; *) fail "--reason requires a non-empty value" ;; esac
+  case "$hold_reason" in *$'\n'*|*$'\r'*) fail "--reason must be a single line" ;; esac
+  case "$hold_reason" in *'('*|*')'*) fail "--reason must not contain parentheses" ;; esac
+  if [ -n "$hold_kind" ]; then
+    case "$hold_kind" in
+      captain|external|load|parked|future) ;;
+      *) fail "--kind must be one of captain, external, load, parked, future" ;;
+    esac
+  fi
+  if [ -n "$hold_until" ]; then
+    [[ "$hold_until" =~ ^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$ ]] || fail "--until must be YYYY-MM-DD"
+  fi
+  if [ "$hold_asked_given" = 1 ]; then
+    [ "$hold_questions_plan" = 1 ] || fail "unknown flag for hold: --asked"
+    case "$hold_asked" in *[![:space:]]*) ;; *) fail "--asked needs the captain's own words" ;; esac
+    case "${hold_kind:-parked}" in
+      parked|future) ;;
+      external)
+        fail "an external hold does not take --asked: pass --until YYYY-MM-DD, or name the task it waits for (tasks-axi block $hold_id --by <other task>, or work-axi needs $hold_id <other task>)"
+        ;;
+      *) fail "--asked is only for parked or future holds" ;;
+    esac
+  fi
+  ARGS=("${kept_args[@]}")
+  if [ "$hold_kind" = external ] && [ -z "$hold_until" ]; then
+    if ! hold_waits_for_task "$hold_id"; then
+      fail "an external hold needs what ends it: pass --until YYYY-MM-DD, or name the task it waits for (tasks-axi block $hold_id --by <other task>, or work-axi needs $hold_id <other task>)"
+    fi
+  fi
+  if [ "$hold_questions_plan" = 1 ] && [ "${FM_BACKLOG_ROW_RESULT:-}" != not_found ] && [ "${guard_state:-}" != "done" ]; then
+    case "${hold_kind:-parked}" in
+      parked|future)
+        if [ -z "$hold_until" ] && [ -z "$hold_asked" ]; then
+          fail "a hold needs what ends it: --until YYYY-MM-DD, the day the work is looked at again, or --asked \"<their words>\" when the captain asked for it; when it waits for another task, use: work-axi needs $hold_id <other task>"
+        fi
+        [ -z "$hold_until" ] || [[ "$hold_until" > "$(date +%Y-%m-%d)" ]] || fail "--until $hold_until has come already: give a later day"
+        PLAN_HOLD=(work-hold "$hold_id" "$hold_reason" --kind "${hold_kind:-parked}")
+        [ -z "$hold_until" ] || PLAN_HOLD+=(--until "$hold_until")
+        if [ -n "$hold_asked" ]; then
+          PLAN_HOLD+=(--asked "$hold_asked")
+        elif [ "${hold_kind:-parked}" = parked ]; then
+          PLAN_HOLD+=(--stopped-by-team)
+        fi
+        ;;
+      external)
+        if [ -n "$hold_until" ]; then
+          [[ "$hold_until" > "$(date +%Y-%m-%d)" ]] || fail "--until $hold_until has come already: give a later day"
+          PLAN_HOLD=(work-hold "$hold_id" "$hold_reason" --kind external --until "$hold_until")
+        fi
+        ;;
+    esac
+  fi
 fi
 
 if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
