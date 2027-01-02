@@ -53,9 +53,9 @@
 # before the backlog row, so a refused add leaves no row to finish. A task the
 # Plan already holds is moved or annotated instead.
 #
-# In such a home `done` (or `close`) of a `--kind captain` row first makes its
+# In such a home `done` (or `close`) of a `--kind captain` row then makes its
 # Plan task research that is done once accepted (bin/fm-captain-hold.sh
-# plan-closes); a Plan that cannot be written never blocks the close.
+# plan-closes); a Plan that cannot be written never undoes the close.
 #
 # In such a home a successful `done` (or `close`) also passes the worker's check
 # answers to the Plan (bin/fm-plan-checks-lib.sh), which never changes the exit
@@ -690,9 +690,9 @@ change_backlog() {
 }
 
 if [ -n "$FINISH_ID" ]; then
+  tasks-axi ${ARGS[@]+"${ARGS[@]}"} || exit $?
   (cd "$CALLER_DIR" && FM_HOME="$FM_HOME" FM_DATA_OVERRIDE="$DATA" \
     "$SCRIPT_DIR/fm-captain-hold.sh" plan-closes "$FINISH_ID") </dev/null >/dev/null || true
-  tasks-axi ${ARGS[@]+"${ARGS[@]}"} || exit $?
   shift
   fm_plan_checks_finish "$FINISH_DATA" "$FINISH_STATE" "$FINISH_ID" "$@"
   plan_refresh
