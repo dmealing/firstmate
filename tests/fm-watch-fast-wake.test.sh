@@ -424,7 +424,7 @@ test_frequent_progress_doorbells_cannot_starve_inactive_reconcile() {
   # is aged: a slow first scan would make it fresh again for the whole 60s.
   while [ ! -e "$state/.inactive-outcome-reconcile" ] && is_live_non_zombie "$FAST_WATCH_PID"; do sleep 0.05; done
   (
-    # shellcheck source=bin/fm-wake-lib.sh disable=SC1091
+    # shellcheck source=/dev/null  # followed, its variables would seem lost outside this subshell
     FM_HOME="$dir" FM_STATE_OVERRIDE="$state" . "$ROOT/bin/fm-wake-lib.sh"
     fm_lock_acquire_wait "$state/.inactive-outcome-reconcile.lock" || exit 1
     printf 'window=%s\nworktree=%s\nkind=scout\nharness=pi\nbackend=tmux\n' "$old_window" "$dir/wt-old" > "$state/oldfail1.meta"
