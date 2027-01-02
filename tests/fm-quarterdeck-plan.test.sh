@@ -1057,6 +1057,7 @@ test_real_plan_closes_an_answered_question() {
   # A refresh copies it between the answer's look at the Plan and its add.
   in_plan "$home" run_list_command add q-race "Which tunnel?" --kind captain --repo sample --epic e >/dev/null || fail "no q-race"
   ask_on "$home" q-race >/dev/null || fail "asking q-race failed"
+  # shellcheck disable=SC2016 # the stub expands its own arguments
   printf '#!/usr/bin/env bash\n[ "$1 $2" != "add task" ] || "%s" import "%s" --home Test --no-ledger >/dev/null\nexec "%s" "$@"\n' \
     "$real" "$home" "$real" > "$home/fakebin/work-axi"
   in_plan "$home" captain answer q-race --decision-file "$(answer_file "$home" south)" --source chat >/dev/null \
