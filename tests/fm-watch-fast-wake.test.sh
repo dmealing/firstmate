@@ -419,14 +419,22 @@ test_frequent_progress_doorbells_cannot_starve_inactive_reconcile() {
 
   # Introduce an aged inactive failed sibling whose status signature was already
   # seen earlier, and age .inactive-outcome-reconcile past its 60s cadence so
-  # only fm-inactive-reconcile.sh scan can surface it.
-  sleep 0.2
-  printf 'window=%s\nworktree=%s\nkind=scout\nharness=pi\nbackend=tmux\n' "$old_window" "$dir/wt-old" > "$state/oldfail1.meta"
-  printf 'failed [at=1700000000]: crashed earlier\n' > "$state/oldfail1.status"
-  old_gen=$("$BUSY_EVENT" arm "$state" oldfail1)
-  "$BUSY_EVENT" apply "$state" oldfail1 idle --gen "$old_gen" --source pi-ext --event agent-settled
-  touch -t 202001010000 "$state/oldfail1.meta" "$state/oldfail1.status" "$state/.inactive-outcome-reconcile"
-  printf '%s' "$(seen_sig "$state/oldfail1.status")" > "$state/.seen-oldfail1_status"
+  # only fm-inactive-reconcile.sh scan can surface it. A scan renews its marker
+  # as it ends, so the first one must be over, and none may run, while the marker
+  # is aged: a slow first scan would make it fresh again for the whole 60s.
+  while [ ! -e "$state/.inactive-outcome-reconcile" ] && is_live_non_zombie "$FAST_WATCH_PID"; do sleep 0.05; done
+  (
+    # shellcheck source=bin/fm-wake-lib.sh disable=SC1091
+    FM_HOME="$dir" FM_STATE_OVERRIDE="$state" . "$ROOT/bin/fm-wake-lib.sh"
+    fm_lock_acquire_wait "$state/.inactive-outcome-reconcile.lock" || exit 1
+    printf 'window=%s\nworktree=%s\nkind=scout\nharness=pi\nbackend=tmux\n' "$old_window" "$dir/wt-old" > "$state/oldfail1.meta"
+    printf 'failed [at=1700000000]: crashed earlier\n' > "$state/oldfail1.status"
+    old_gen=$("$BUSY_EVENT" arm "$state" oldfail1)
+    "$BUSY_EVENT" apply "$state" oldfail1 idle --gen "$old_gen" --source pi-ext --event agent-settled
+    touch -t 202001010000 "$state/oldfail1.meta" "$state/oldfail1.status" "$state/.inactive-outcome-reconcile"
+    printf '%s' "$(seen_sig "$state/oldfail1.status")" > "$state/.seen-oldfail1_status"
+    fm_lock_release "$state/.inactive-outcome-reconcile.lock"
+  ) || { kill "$feeder_pid" 2>/dev/null; reap "$FAST_WATCH_PID"; fail "could not age the sibling between two scans"; }
 
   if ! wait_for_exit "$FAST_WATCH_PID" 100; then
     kill "$feeder_pid" 2>/dev/null || true

@@ -824,9 +824,10 @@ home=$(cd "$(dirname "$0")/.." && pwd)
 case " $* " in *'A newer question?'*) rm -f -- "$home/plan-refuse" ;; esac
 exec "$home/fakebin/work-axi.real" "$@"
 SH
-  mv "$home/fakebin/work-axi" "$home/fakebin/work-axi.real"
+  # One rename, so a Plan refresh still running in the background always finds one.
+  cp -p "$home/fakebin/work-axi" "$home/fakebin/work-axi.real"
+  chmod +x "$home/fakebin/work-axi.sh"
   mv "$home/fakebin/work-axi.sh" "$home/fakebin/work-axi"
-  chmod +x "$home/fakebin/work-axi"
   in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "the sync failed"
   assert_contains "$(tasks_in "$home" show work-a --full)" "hold_reason: A newer question?" "the sync lifted a newer question's hold"
   assert_equals 1 "$(asks_count "$home")" "the newer question is not on the page"
