@@ -140,7 +140,7 @@ Without the line nothing in this section happens, and a home without Quarterdeck
 
 - A question is saved with its options, their meanings, the recommendation and the task it is about, under the item key as its public key, so a repeat never makes a second one.
   It is about the held task, else its `--origin`; when the Plan knows neither, it goes under the estate's own Questions group.
-  It is never saved as a task.
+  It is never saved as a task, except a row that is itself the question (`--kind captain`): the Plan's backlog copy makes that one a task, under the `Epic:` its row names.
 - The captain's answer is saved in full, and a supervisor's close is saved as a withdrawal with its reason and decision.
   An answer already in the Plan stands.
   An answer to a card never approves a design, whatever it says, and never finishes work because an approval is on record.
@@ -151,6 +151,7 @@ Without the line nothing in this section happens, and a home without Quarterdeck
   The Plan takes no pause on finished work: the command fails and names what to record instead, and nothing is kept to try again.
 - Settling a question leaves the work it sits on open, under a hold of seven days, so nothing starts or closes until firstmate acts, and work nobody acted on is ready again by itself.
   Only a row that is itself the question (`--kind captain`), or that finished cleanup kept for the question alone, closes.
+  The Plan's task for a row that is itself the question becomes research that is done once accepted, so it closes with its answer and asks for no documents.
   Backlog, Do it now, Next and `answer --release` are the captain's word to go on, so they still free the work.
   Who may answer or close a question does not change.
 - The hold on the backlog row is still written, as the printout of the question, and the Plan refresh makes no second question from it.

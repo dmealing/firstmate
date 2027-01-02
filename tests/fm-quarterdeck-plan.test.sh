@@ -1004,6 +1004,47 @@ test_external_hold_without_until_or_dependency_is_refused() {
   pass "external hold without --until and without a waiting task is refused at once naming both ways"
 }
 
+test_real_plan_closes_an_answered_question() {
+  local home real id
+  real=$REAL_WORK_AXI
+  [ -n "$real" ] || { pass "skip: the real Plan answered-question test needs work-axi"; return 0; }
+  home=$(plan_home real-question-closes)
+  rm -f "$home/work.sqlite"
+  printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$real" > "$home/fakebin/work-axi"
+  real() { WORK_DB_PATH="$home/work.sqlite" QUARTERDECK_HOME="$home/ledger" "$real" "$@"; }
+  row() { real show "$1" --json | jq -r '[.parent.key, .item.work_type, .item.stage] | join(" ")'; }
+  real home add Test --role first_mate --records-path "$home" >/dev/null || fail "no scratch Plan"
+  real project set sample --origin https://github.com/example/sample.git --documents standard --deploy-how none >/dev/null \
+    || fail "no project that asks for documents"
+  real add initiative i --name I --home Test --asked "test fixture" >/dev/null || fail "no initiative"
+  real add epic e --parent i --name E --home Test --asked "test fixture" >/dev/null || fail "no epic"
+
+  # Copied to the Plan while it is open, or not before its answer; with a place, or without.
+  in_plan "$home" run_list_command add q-copied "Which route?" --kind captain --repo sample --epic e --body "Some words." >/dev/null \
+    || fail "a placed question was refused"
+  in_plan "$home" run_list_command add q-late "Which road?" --kind captain --repo sample --epic e >/dev/null \
+    || fail "a second placed question was refused"
+  in_plan "$home" run_list_command add q-bare "Which way?" --kind captain --repo sample >/dev/null || fail "a question with no place was refused"
+  assert_contains "$(tasks_in "$home" show q-copied --full)" "Some words." "the epic replaced the question's own text"
+  for id in q-copied q-late q-bare; do
+    ask_on "$home" "$id" >/dev/null || fail "asking $id failed"
+    [ "$id" != q-copied ] || real import "$home" --home Test --no-ledger >/dev/null || fail "the copy of $id failed"
+    in_plan "$home" captain answer "$id" --decision-file "$(answer_file "$home" south)" --source chat >/dev/null \
+      || fail "answering $id failed"
+  done
+  # A feature finished with no documents, which the Plan must still hold back.
+  real add task feat --parent e --name "Build it" --project sample --home Test --asked "test fixture" >/dev/null || fail "no feature"
+  add_work "$home" feat
+  tasks_in "$home" "done" feat --pr https://github.com/example/sample/pull/1 >/dev/null || fail "could not finish feat"
+  real import "$home" --home Test --no-ledger >/dev/null || fail "the copy failed"
+
+  assert_equals "e research accepted" "$(row q-copied)" "an answered question did not close under its epic"
+  assert_equals "e research accepted" "$(row q-late)" "a question copied only once answered did not close under its epic"
+  assert_equals "unsorted-test research accepted" "$(row q-bare)" "an answered question with no place did not close"
+  assert_equals "e feature merged" "$(row feat)" "a feature with no documents was let through"
+  pass "a question filed and answered closes in the Plan under its epic, and a feature still needs its documents"
+}
+
 test_real_plan_answer_never_approves_a_design() {
   local home real id out queue
   real=$REAL_WORK_AXI
@@ -1169,6 +1210,7 @@ test_question_with_origin_adds_no_plan_task
 test_sync_refusal_lifts_hold_and_wakes_main_while_exit1_keeps_hold
 test_list_refused_hold_leaves_plan_and_list_unchanged
 test_external_hold_without_until_or_dependency_is_refused
+test_real_plan_closes_an_answered_question
 test_real_plan_answer_never_approves_a_design
 test_answered_review_card_prompts_when_still_at_review
 require_no_writes_outside_quarterdeck_home

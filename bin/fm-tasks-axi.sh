@@ -22,7 +22,9 @@
 # and records the row in the Plan under that parent. With none it refuses before
 # writing. If the Plan write fails the row stays, the finishing command is
 # printed, and the exit is 1. A row that already exists needs no flag, and neither
-# does a captain question (`--kind captain`). Elsewhere `add` is unchanged.
+# does a captain question (`--kind captain`); with --epic and no reason flag its
+# row keeps the epic as an `Epic: <key>` body line, and the Plan files it there
+# once it is asked. Elsewhere `add` is unchanged.
 # These flags never reach tasks-axi. The Plan's project for the row's repository
 # (fm_plan_project_of in bin/fm-plan-parent-lib.sh) becomes the task's project.
 # When the Plan has none, one line on stderr says so and the task has no
@@ -791,6 +793,26 @@ if [ "${#REASON_FLAGS[@]}" -eq 0 ] && [ "$files_idea" = 1 ]; then
     fail "this files an idea, which the Plan does not take as a new task: place it under an approved, open epic with --epic <key>, or pass one of --asked, --right-away, --piece-of, --type bug --bug, or --urgent"
 fi
 
+# The Plan takes a captain question once it is asked, not now, and there is no
+# reason to give for it. The row names the epic, where the Plan's copy reads it.
+if [ "$CAPTAIN" = 1 ] && [ -n "$EPIC" ] && [ "${#REASON_FLAGS[@]}" -eq 0 ] \
+  && { [ "$MINT" = 1 ] || ! fm_plan_show "$ID"; }; then
+  body='' rest=()
+  set -- "${ARGS[@]}"
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --body) body=${2:-}; shift ;;
+      --body=*) body=${1#*=} ;;
+      --body-file) body=$(cat -- "${2:-}") || fail "cannot read --body-file ${2:-}"; shift ;;
+      --body-file=*) body=$(cat -- "${1#*=}") || fail "cannot read $1" ;;
+      *) rest+=("$1") ;;
+    esac
+    [ "$#" -eq 0 ] || shift
+  done
+  ARGS=("${rest[@]}" --body "${body:+$body$'\n\n'}Epic: ${place[1]}")
+  change_backlog
+fi
+
 # Set PLAN_PROJECT for the repository <repo>. Returns 1 when the Plan has none.
 # A Plan that cannot be read leaves the name as it is: the write below then
 # fails and prints how to finish.
@@ -806,7 +828,7 @@ plan_project() {  # <repo>
 no_project="the Plan has no project for the repository"
 project_help="list them with work-axi project list, or add it with work-axi project set <name> --origin <owner/repo>"
 
-if { [ -z "$REPO" ] || ! plan_project "$REPO"; } && [ "${WORK_TYPE:-feature}" = feature ] && [ "$KIND" != scout ] \
+if { [ -z "$REPO" ] || ! plan_project "$REPO"; } && [ "${WORK_TYPE:-feature}" = feature ] && [ "$KIND" != scout ] && [ "$CAPTAIN" = 0 ] \
   && { [ "$MINT" = 1 ] || ! fm_plan_show "$ID"; } && fm_plan_has_rules; then
   [ -n "$REPO" ] || fail "this feature names no repository, so nobody could tell which documents or size it needs; name it with --repo <name>"
   fail "$no_project $REPO, so nobody could tell which documents or size this feature needs; $project_help"

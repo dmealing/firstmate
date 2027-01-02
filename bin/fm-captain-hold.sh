@@ -2744,6 +2744,20 @@ leave_work_open() {  # <task-id>; 1 when this row closes instead, 2 on failure
   quarterdeck_page work-hold "$id" "$SETTLED_WORK_REASON" --kind future --until "$until"
 }
 
+# Before the row closes, so that no Plan refresh copies it closed as a feature.
+# A Plan that cannot be written never blocks the close.
+plan_question_closes() {  # <task-id>
+  local label body epic answer=''
+  task_show "$1" || return 0
+  [ "$(show_field_value "$TASK_SHOW_OUTPUT" kind)" = captain ] || return 0
+  label=$(fm_plan_home_label "$FM_HOME" "$DATA" 2>/dev/null) || return 0
+  body=$(decode_shown_value "$(show_field "$TASK_SHOW_OUTPUT" body)") || body=''
+  epic=$(sed -n 's/^Epic: //p' <<<"$body" | tail -1)
+  [ -n "$RESOLUTION_BY" ] || answer=$(decision_summary_from_text "$DECISION_TEXT")
+  fm_plan_question_closes "$label" "$1" "$(decode_shown_value "$(show_field "$TASK_SHOW_OUTPUT" title)")" "$epic" "$answer" \
+    || printf 'actionable: question %s closes, but the Plan may keep it as unfinished work: %s\n' "$1" "$(tr '\n' ' ' <<<"$FM_PLAN_JSON" | cut -c1-300)" >&2
+}
+
 close_answered() {  # <task-id> <release-0-or-1>
   local rc=0
   if [ "$2" = 1 ]; then
@@ -2753,6 +2767,7 @@ close_answered() {  # <task-id> <release-0-or-1>
     [ "$rc" -ne 0 ] || return 0
     [ "$rc" -eq 1 ] || return 1
     apply_pending_retained_artifact "$1" || return 1
+    plan_question_closes "$1"
     tasks_axi "done" "$1" "${RETAINED_CLOSE_ARGS[@]+"${RETAINED_CLOSE_ARGS[@]}"}" >/dev/null || return
     fm_plan_checks_finish "$DATA" "$STATE" "$1" "${RETAINED_CLOSE_ARGS[@]+"${RETAINED_CLOSE_ARGS[@]}"}"
   fi
