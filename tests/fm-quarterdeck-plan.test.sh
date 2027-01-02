@@ -1048,6 +1048,18 @@ test_real_plan_answered_design_records_approval_only_on_clear_yes() {
       || fail "$id finished in the Plan without approval: $out"
     assert_equals review "$(real show "$id" --json | jq -r .item.stage)" "$id did not stay unfinished in the Plan"
   done
+  add_work "$home" des-check
+  real add task des-check --parent e --type design --name des-check --criterion "The page loads" --home Test --asked "test fixture" >/dev/null \
+    || fail "no task des-check"
+  real stage des-check review >/dev/null || fail "stage review des-check failed"
+  ask_on "$home" des-check >/dev/null || fail "ask_on des-check failed"
+  mkdir -p "$home/data/des-check"
+  printf '1\tmet\tloaded it\n' > "$home/data/des-check/checks.tsv"
+  tasks_in "$home" "done" des-check >/dev/null || fail "closing the des-check row failed"
+  in_plan "$home" captain answer des-check --decision-file "$(answer_file "$home" "Yes, approve this design")" --source 'captain chat' >/dev/null \
+    || fail "answering des-check failed"
+  assert_equals accepted "$(real show des-check --json | jq -r .item.stage)" "an approved job with an answered open check did not finish"
+
   pass "a clear yes on a design card records Plan approval and lets it finish; put-off, question, and no record none"
 }
 

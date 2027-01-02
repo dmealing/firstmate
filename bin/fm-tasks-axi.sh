@@ -462,7 +462,7 @@ hold_waits_for_task() {  # <task-id>
     esac
   fi
   if fm_plan_home_label "$FM_HOME" "$DATA" >/dev/null 2>&1 && fm_plan_show "$1" 2>/dev/null; then
-    jq -e '(.needs // [] | length) > 0' <<<"$FM_PLAN_JSON" >/dev/null 2>&1 && return 0
+    jq -e '(.taskStatus.unmet_dependencies // 0) > 0' <<<"$FM_PLAN_JSON" >/dev/null 2>&1 && return 0
   fi
   return 1
 }

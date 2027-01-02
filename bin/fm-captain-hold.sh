@@ -2831,7 +2831,7 @@ sync_plan_after_answer() {  # <task-id> <release-0-or-1> <answer-source>
   needs_approval=$(jq -r 'if (.item.needs_approval == 1 or .item.needs_approval == true) then "1" else "0" end' <<<"$item")
   has_approval=$(jq -r 'if any(.decisions[]?; .needs == "approval" and .approval == "approved") then "1" else "0" end' <<<"$item")
   item_name=$(jq -r '.item.name // ""' <<<"$item")
-  open_checks=$(jq -r '[.criteria[]? | select(.met == 0 or .met == false)] | length' <<<"$item")
+  open_checks=$(jq -r '[.criteria[]? | select(.met_at == null)] | length' <<<"$item")
   words=$(decision_words_from_text "$DECISION_TEXT")
   summary=$(decision_summary_from_text "$DECISION_TEXT")
 

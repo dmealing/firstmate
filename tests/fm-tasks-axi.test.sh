@@ -1390,6 +1390,9 @@ db.commit()' "$WORK_DB_PATH" || fail "could not write the older capacity hold on
     assert_contains "$out" "count: 0" "all-held ready did not report count: 0: $out"
     assert_contains "$out" "ready: 0 unblocked queued tasks" "all-held ready did not print empty ready line: $out"
     assert_not_contains "$out" "r-plain" "all-held ready leaked a held task: $out"
+
+    wrapper_from_code "$dir" hold r-dep-only --kind external --reason "waiting on r-plain" >/dev/null \
+      || fail "an external hold on a task the Plan says needs another was refused"
   ) || exit 1
   pass "fm-tasks-axi.sh ready leaves out Plan-held tasks (including shadowed holds), keeps capacity-only/unheld waits, restores on lift, and falls back with a warning when the Plan cannot be read"
 }

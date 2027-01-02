@@ -7,8 +7,8 @@
 #      config.json names in `fleetHomes`. Read are the table rows
 #      `| date | decision | decided by | basis | record |`; a choice is the
 #      captain's own when "decided by" begins with "captain". Dated list lines
-#      do not say who decided in a form a script can trust, so they are counted
-#      and the file is named. Also names every team that merged work on or after
+#      and dated headings do not say who decided in a form a script can trust, so
+#      they are counted and the file is named. Also names every team that merged work on or after
 #      the start date whose data/decisions.md is missing or has no line dated on
 #      or after that date; a team that merged nothing is not named.
 #   2. Groups of bug fixes over the size that needs the captain's yes, which
@@ -62,8 +62,8 @@ own_choices() {  # <home name> <decisions.md>
       if (date < since || tolower(who) ~ /^captain/) next
       printf "- %s, %s (%s): %s%s\n", date, who, home, trim(cell[3]), (why == "" ? "" : ". Why: " why)
     }
-    /^- (\*\*)?[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/ {
-      date = $0; sub(/^- (\*\*)?/, "", date)
+    /^(-|#+)[ \t]+(\*\*)?[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/ {
+      date = $0; sub(/^(-|#+)[ \t]+(\*\*)?/, "", date)
       if (substr(date, 1, 10) >= since) loose++
     }
     END { if (loose) printf "- %s: %d more %s not in the table and may hold choices, see %s\n", home, loose, (loose == 1 ? "line is" : "lines are"), file }

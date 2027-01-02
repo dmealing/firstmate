@@ -50,7 +50,7 @@ test_week_lists_each_part() {
 | 2026-12-30 | Build the whole thing | captain | "Yes" | y.md |
 | 2026-12-20 | An older choice | main | long ago | z.md |
 MD
-  printf -- '| 2026-12-29 | Keep the old name | estate | nobody sees it | w.md |\n- 2026-12-29 (5:07 PM): a line of a log\n- 2026-12-20 an older line\n' \
+  printf -- '| 2026-12-29 | Keep the old name | estate | nobody sees it | w.md |\n- 2026-12-29 (5:07 PM): a line of a log\n## 2026-12-28\n- Chose X\n- 2026-12-20 an older line\n' \
     > "$CASE/estate/data/decisions.md"
   jq -n '{fix_groups: [{ref: "FM-5", name: "Fix right away", tasks: 3, hours: 9}],
     not_needed: [range(7) | {ref: "FM-\(20 + .)", name: "Feature", document: "Security review", reason: "reads no input"}]}' \
@@ -64,7 +64,7 @@ MD
   assert_equals 5 "$(grep 'Security review' <<<"$OUT" | sort -u | wc -l | tr -d ' ')" "no line is picked twice"
   assert_contains "$OUT" '5 of 7 picked by chance' "the list does not say how many there were"
   assert_not_contains "$OUT" 'Build the whole thing' "a captain's own decision is listed"
-  assert_contains "$OUT" "- Estate: 1 more line is not in the table and may hold choices, see $CASE/estate/data/decisions.md" "the line in another form is lost"
+  assert_contains "$OUT" "- Estate: 2 more lines are not in the table and may hold choices, see $CASE/estate/data/decisions.md" "the lines in other forms are lost"
   assert_not_contains "$OUT" 'An older choice' "a choice from before the week is listed"
   pass "a week lists the choices of every home, the group of fixes and five lines"
 }
