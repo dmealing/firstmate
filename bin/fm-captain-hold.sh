@@ -37,6 +37,7 @@
 #   fm-captain-hold.sh park <task-id> --decision-file <path> [--source <provenance>]
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> <close|release>
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
+#   fm-captain-hold.sh plan-closes <task-id>   (bin/fm-tasks-axi.sh, before `done`)
 #   fm-captain-hold.sh answers [<legacy-origin> | --any-origin] --source <provenance>   (keyed answers on stdin)
 #   fm-captain-hold.sh reconcile-requests --source-id <source-id> --source <provenance>   (task ids on stdin)
 #   fm-captain-hold.sh bind <source-id> [<legacy-origin> | --any-origin]
@@ -2744,6 +2745,30 @@ leave_work_open() {  # <task-id>; 1 when this row closes instead, 2 on failure
   quarterdeck_page work-hold "$id" "$SETTLED_WORK_REASON" --kind future --until "$until"
 }
 
+# Before the row closes, so that no Plan refresh copies it closed as a feature.
+# A Plan that cannot be written never blocks the close; the same answer given
+# again then repairs it, as does an answer recorded on a row already closed.
+plan_question_closes() {  # <task-id>
+  local label body epic answer=''
+  task_show "$1" || return 0
+  [ "$(show_field_value "$TASK_SHOW_OUTPUT" kind)" = captain ] || return 0
+  label=$(fm_plan_home_label "$FM_HOME" "$DATA" 2>/dev/null) || return 0
+  body=$(decode_shown_value "$(show_field "$TASK_SHOW_OUTPUT" body)") || body=''
+  epic=$(sed -n 's/^Epic: //p' <<<"$body" | tail -1)
+  [ -n "$RESOLUTION_BY" ] || answer=$(decision_summary_from_text "$DECISION_TEXT")
+  fm_plan_question_closes "$label" "$1" "$(decode_shown_value "$(show_field "$TASK_SHOW_OUTPUT" title)")" "$epic" "$answer" \
+    || printf 'actionable: question %s closes, but the Plan may keep it as unfinished work: %s\n' "$1" "$(tr '\n' ' ' <<<"$FM_PLAN_JSON" | cut -c1-300)" >&2
+}
+
+command_plan_closes() {
+  local body
+  [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+  task_show "$1" || return 0
+  body=$(show_field "$TASK_SHOW_OUTPUT" body)
+  [ "$(recorded_resolution_mode "$body" || true)" != released ] || DECISION_TEXT=$(newest_recorded_answer "$body")
+  plan_question_closes "$1"
+}
+
 close_answered() {  # <task-id> <release-0-or-1>
   local rc=0
   if [ "$2" = 1 ]; then
@@ -2753,6 +2778,7 @@ close_answered() {  # <task-id> <release-0-or-1>
     [ "$rc" -ne 0 ] || return 0
     [ "$rc" -eq 1 ] || return 1
     apply_pending_retained_artifact "$1" || return 1
+    plan_question_closes "$1"
     tasks_axi "done" "$1" "${RETAINED_CLOSE_ARGS[@]+"${RETAINED_CLOSE_ARGS[@]}"}" >/dev/null || return
     fm_plan_checks_finish "$DATA" "$STATE" "$1" "${RETAINED_CLOSE_ARGS[@]+"${RETAINED_CLOSE_ARGS[@]}"}"
   fi
@@ -2893,6 +2919,7 @@ command_answer() {
         || fail "task $id records this resolution with mode ${recorded_mode:-unknown}; it is not a captain-answer replay"
       [ "$release" = 0 ] \
         || fail "task $id records this answer with mode ${recorded_mode:-unknown}; --release cannot reopen a closed task"
+      plan_question_closes "$id"
       remove_interrupted_answer_stamp "$id"
       if [ "$recorded_mode" = repaired ]; then
         settle_reason="captain answered (repaired${answer_source:+; $answer_source})"
@@ -2912,6 +2939,7 @@ command_answer() {
       || fail "task $id was never held for the captain; nothing to record an answer on"
     require_answer_source "$id" "$answer_source"
     write_resolution_record "$id" repaired "$body"
+    plan_question_closes "$id"
     remove_interrupted_answer_stamp "$id"
     task_show "$id" || fail "task $id disappeared while recording the answer"
     show=$TASK_SHOW_OUTPUT
@@ -3843,6 +3871,7 @@ command_answers() {
           && closed_answer_replay_mode_compatible "$recorded_mode" "$body"; } \
         || { [ "$release_flag" = --release ] && [ "$state" != "done" ] \
           && [ "$hold_kind" != captain ] && [ "$recorded_mode" = released ]; }; then
+        [ "$state" != "done" ] || (DECISION_TEXT=$(cat "$tmp"); plan_question_closes "$id") </dev/null
         occurrence=$(resolution_record_count "$body")
         local replay_decision
         replay_decision=$(newest_recorded_answer "$body")
@@ -4724,6 +4753,7 @@ case "${1:-}" in
   reconcile) shift; command_reconcile "$@" ;;
   pr-policy) shift; command_pr_policy "$@" ;;
   settle-pr) shift; command_settle_pr "$@" ;;
+  plan-closes) shift; command_plan_closes "$@" ;;
   -h|--help) usage ;;
   *) usage >&2; exit 2 ;;
 esac

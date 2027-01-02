@@ -506,6 +506,10 @@ announce_note() {  # <id> <summary>
     status=1
   fi
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+  # A session stopped for being idle reads the note only once it is started.
+  # shellcheck source=/dev/null  # followed, its variables would seem lost outside this subshell
+  [ "$status" -ne 0 ] || ( . "$FM_ROOT/bin/fm-parent-channel-lib.sh" \
+    && fm_parent_channel_wake_session "$FM_HOME" "the captain's note $id arrived" ) || true
   return "$status"
 }
 

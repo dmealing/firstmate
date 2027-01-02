@@ -824,9 +824,10 @@ home=$(cd "$(dirname "$0")/.." && pwd)
 case " $* " in *'A newer question?'*) rm -f -- "$home/plan-refuse" ;; esac
 exec "$home/fakebin/work-axi.real" "$@"
 SH
-  mv "$home/fakebin/work-axi" "$home/fakebin/work-axi.real"
+  # One rename, so a Plan refresh still running in the background always finds one.
+  cp -p "$home/fakebin/work-axi" "$home/fakebin/work-axi.real"
+  chmod +x "$home/fakebin/work-axi.sh"
   mv "$home/fakebin/work-axi.sh" "$home/fakebin/work-axi"
-  chmod +x "$home/fakebin/work-axi"
   in_plan "$home" quarterdeck sync >/dev/null 2>&1 || fail "the sync failed"
   assert_contains "$(tasks_in "$home" show work-a --full)" "hold_reason: A newer question?" "the sync lifted a newer question's hold"
   assert_equals 1 "$(asks_count "$home")" "the newer question is not on the page"
@@ -1004,6 +1005,105 @@ test_external_hold_without_until_or_dependency_is_refused() {
   pass "external hold without --until and without a waiting task is refused at once naming both ways"
 }
 
+test_real_plan_closes_an_answered_question() {
+  local home real id
+  real=$REAL_WORK_AXI
+  [ -n "$real" ] || { pass "skip: the real Plan answered-question test needs work-axi"; return 0; }
+  home=$(plan_home real-question-closes)
+  rm -f "$home/work.sqlite"
+  printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$real" > "$home/fakebin/work-axi"
+  real() { WORK_DB_PATH="$home/work.sqlite" QUARTERDECK_HOME="$home/ledger" "$real" "$@"; }
+  row() { real show "$1" --json | jq -r '[.parent.key, .item.work_type, .item.stage] | join(" ")'; }
+  real home add Test --role first_mate --records-path "$home" >/dev/null || fail "no scratch Plan"
+  real project set sample --origin https://github.com/example/sample.git --documents standard --deploy-how none >/dev/null \
+    || fail "no project that asks for documents"
+  real add initiative i --name I --home Test --asked "test fixture" >/dev/null || fail "no initiative"
+  real add epic e --parent i --name E --home Test --asked "test fixture" >/dev/null || fail "no epic"
+
+  # Copied to the Plan while it is open, or not before its answer; with a place, or without.
+  in_plan "$home" run_list_command add q-copied "Which route?" --kind captain --repo sample --epic e --body "Some words." >/dev/null \
+    || fail "a placed question was refused"
+  in_plan "$home" run_list_command add q-late "Which road?" --kind captain --repo sample --epic e >/dev/null \
+    || fail "a second placed question was refused"
+  in_plan "$home" run_list_command add q-bare "Which way?" --kind captain --repo sample >/dev/null || fail "a question with no place was refused"
+  assert_contains "$(tasks_in "$home" show q-copied --full)" "Some words." "the epic replaced the question's own text"
+  for id in q-copied q-late q-bare; do
+    ask_on "$home" "$id" >/dev/null || fail "asking $id failed"
+    [ "$id" != q-copied ] || real import "$home" --home Test --no-ledger >/dev/null || fail "the copy of $id failed"
+    in_plan "$home" captain answer "$id" --decision-file "$(answer_file "$home" south)" --source chat >/dev/null \
+      || fail "answering $id failed"
+  done
+  # Cut off after the Plan's half: the Plan has it and a refresh ran, but the row is open.
+  in_plan "$home" run_list_command add q-cut "Which path?" --kind captain --repo sample --epic e >/dev/null || fail "no q-cut"
+  ask_on "$home" q-cut >/dev/null || fail "asking q-cut failed"
+  real add task q-cut --parent e --name "Which path?" --home Test --type research --done-when accepted --asked "test fixture" >/dev/null \
+    || fail "no half-written q-cut"
+  real import "$home" --home Test --no-ledger >/dev/null || fail "the copy of q-cut failed"
+  # Closed while the Plan could not be written, then copied closed.
+  in_plan "$home" run_list_command add q-down "Which bridge?" --kind captain --repo sample --epic e >/dev/null || fail "no q-down"
+  ask_on "$home" q-down >/dev/null || fail "asking q-down failed"
+  mv "$home/fakebin/work-axi" "$home/work-axi.up"
+  printf '#!/usr/bin/env bash\necho "the Plan is down" >&2\nexit 1\n' > "$home/fakebin/work-axi"
+  chmod +x "$home/fakebin/work-axi"
+  in_plan "$home" captain answer q-down --decision-file "$(answer_file "$home" south)" --source chat >/dev/null 2>&1 \
+    || fail "a Plan that is down blocked the answer"
+  mv -f "$home/work-axi.up" "$home/fakebin/work-axi"
+  real import "$home" --home Test --no-ledger >/dev/null || fail "the copy of q-down failed"
+  # The same answer again, for these two and for one that closed well.
+  for id in q-cut q-down q-copied; do
+    in_plan "$home" captain answer "$id" --decision-file "$(answer_file "$home" south)" --source chat >/dev/null \
+      || fail "answering $id again failed"
+  done
+  # A refresh copies it between the answer's look at the Plan and its add.
+  in_plan "$home" run_list_command add q-race "Which tunnel?" --kind captain --repo sample --epic e >/dev/null || fail "no q-race"
+  ask_on "$home" q-race >/dev/null || fail "asking q-race failed"
+  # shellcheck disable=SC2016 # the stub expands its own arguments
+  printf '#!/usr/bin/env bash\n[ "$1 $2" != "add task" ] || "%s" import "%s" --home Test --no-ledger >/dev/null\nexec "%s" "$@"\n' \
+    "$real" "$home" "$real" > "$home/fakebin/work-axi"
+  in_plan "$home" captain answer q-race --decision-file "$(answer_file "$home" south)" --source chat >/dev/null \
+    || fail "answering q-race failed"
+  printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$real" > "$home/fakebin/work-axi"
+  # The same keyed answer again, after the Plan was down for the first one.
+  in_plan "$home" run_list_command add q-keyed "Which ferry?" --kind captain --repo sample --epic e >/dev/null || fail "no q-keyed"
+  ask_on "$home" q-keyed >/dev/null || fail "asking q-keyed failed"
+  mv "$home/fakebin/work-axi" "$home/work-axi.up"
+  printf '#!/usr/bin/env bash\necho "the Plan is down" >&2\nexit 1\n' > "$home/fakebin/work-axi"
+  chmod +x "$home/fakebin/work-axi"
+  printf 'q-keyed\tsouth\n' | in_plan "$home" captain answers --any-origin --source 'a captured press' >/dev/null 2>&1 \
+    || fail "a Plan that is down blocked the keyed answer"
+  mv -f "$home/work-axi.up" "$home/fakebin/work-axi"
+  real import "$home" --home Test --no-ledger >/dev/null || fail "the copy of q-keyed failed"
+  printf 'q-keyed\tsouth\n' | in_plan "$home" captain answers --any-origin --source 'a captured press' >/dev/null \
+    || fail "the keyed answer given again failed"
+  # Closed by `done`: one released to go on, one never held.
+  in_plan "$home" run_list_command add q-released "Which tram?" --kind captain --repo sample --epic e >/dev/null || fail "no q-released"
+  ask_on "$home" q-released >/dev/null || fail "asking q-released failed"
+  in_plan "$home" captain answer q-released --decision-file "$(answer_file "$home" south)" --source chat --release >/dev/null \
+    || fail "releasing q-released failed"
+  in_plan "$home" run_list_command "done" q-released >/dev/null || fail "could not finish q-released"
+  in_plan "$home" run_list_command add q-unheld "Which lane?" --kind captain --repo sample --epic e >/dev/null || fail "no q-unheld"
+  real add task q-unheld --parent e --name "Which lane?" --project sample --home Test --asked "test fixture" >/dev/null \
+    || fail "no copy of q-unheld"
+  in_plan "$home" run_list_command "done" q-unheld >/dev/null || fail "could not finish q-unheld"
+  # A feature finished with no documents, which the Plan must still hold back.
+  real add task feat --parent e --name "Build it" --project sample --home Test --asked "test fixture" >/dev/null || fail "no feature"
+  add_work "$home" feat
+  in_plan "$home" run_list_command "done" feat --pr https://github.com/example/sample/pull/1 >/dev/null || fail "could not finish feat"
+  real import "$home" --home Test --no-ledger >/dev/null || fail "the copy failed"
+
+  assert_equals "e research accepted" "$(row q-copied)" "an answered question did not close under its epic"
+  assert_equals "e research accepted" "$(row q-late)" "a question copied only once answered did not close under its epic"
+  assert_equals "e research accepted" "$(row q-cut)" "an answer cut off halfway did not close once repeated"
+  assert_equals "e research accepted" "$(row q-down)" "a question closed while the Plan was down did not close once repeated"
+  assert_equals "e research accepted" "$(row q-race)" "a question a refresh added first did not close"
+  assert_equals "e research accepted" "$(row q-keyed)" "a repeated keyed answer did not close the question"
+  assert_equals "e research accepted" "$(row q-released)" "a released question closed by done did not close"
+  assert_equals "e research accepted" "$(row q-unheld)" "a never-held question closed by done did not close"
+  assert_equals "unsorted-test research accepted" "$(row q-bare)" "an answered question with no place did not close"
+  assert_equals "e feature merged" "$(row feat)" "a feature with no documents was let through"
+  pass "a question filed and answered closes in the Plan under its epic, and a feature still needs its documents"
+}
+
 test_real_plan_answer_never_approves_a_design() {
   local home real id out queue
   real=$REAL_WORK_AXI
@@ -1169,6 +1269,7 @@ test_question_with_origin_adds_no_plan_task
 test_sync_refusal_lifts_hold_and_wakes_main_while_exit1_keeps_hold
 test_list_refused_hold_leaves_plan_and_list_unchanged
 test_external_hold_without_until_or_dependency_is_refused
+test_real_plan_closes_an_answered_question
 test_real_plan_answer_never_approves_a_design
 test_answered_review_card_prompts_when_still_at_review
 require_no_writes_outside_quarterdeck_home

@@ -70,6 +70,48 @@ page_text() {  # <action>
   esac
 }
 
+# An answer whose start is refused or fails keeps its queued row, and the main
+# home picks the stopped session up: its tick after a refusal, its liveness check
+# (told by the missing record) after a failure.
+test_an_answer_whose_start_did_not_work_is_left_for_the_main_home() {
+  local how home main out key=fm:testhome:pick:1:$STAMP caps="wait response result-text snooze"
+  for how in refused cut failed; do
+    home=$(page_home "start-$how")
+    main=$(close_home "$home")
+    FAKE_QUARTERDECK_CAPS=$caps captain "$home" hold pick --title "Pick" --reason "North or south?" --repo sample --option north --option south --recommend north >/dev/null \
+      || fail "hold failed"
+    rm -f -- "$home/state/.wake-queue"
+    page_cli "$home" answer "$key" north
+    arm_listener "$home"
+    if [ "$how" = failed ]; then
+      : > "$main/control.fail"
+    else
+      # Another action holds the mate's lane.
+      mkdir "$main/state/.idle-exit-mate.lock"
+      printf '%s\n' "$$" > "$main/state/.idle-exit-mate.lock/pid"
+    fi
+    FM_IDLE_EXIT_ACTION_SECS=1 FAKE_QUARTERDECK_CAPS=$caps run_listener_once "$home" quarterdeck-testhome >/dev/null
+    assert_contains "$(tasks_in "$home" show pick --full)" "Answer: north" "the answer was not applied ($how)"
+    assert_contains "$(cat "$home/state/.wake-queue" 2>/dev/null)" "procevent quarterdeck" "the queued row was lost ($how)"
+    if [ "$how" = failed ]; then
+      assert_equals "mate relaunch" "$(cat "$main/control.log" 2>/dev/null)" "the failed start was not asked for once"
+      assert_absent "$main/state/mate.idle-exit" "a failed start kept the session from the liveness check"
+    else
+      assert_absent "$main/control.log" "a refused start reached the session"
+      assert_present "$main/state/mate.idle-exit" "a refused start ended the stop"
+      if [ "$how" = cut ]; then
+        # The action that held the lane died halfway and left its lock.
+        bash -c 'printf "%s\n" "$$"' > "$main/state/.idle-exit-mate.lock/pid"
+      else
+        rm -rf -- "${main:?}/state/.idle-exit-mate.lock"
+      fi
+      out=$(main_home_tick "$main" "$home")
+      assert_equals "mate relaunch" "$out" "the tick did not start the session after a refusal"
+    fi
+  done
+  pass "an answer whose start was refused, cut off or failed stays queued and is left for the main home"
+}
+
 # A snooze asks for nothing now.
 test_a_snooze_leaves_a_stopped_team_stopped() {
   local home main caps="wait response result-text snooze"
@@ -606,6 +648,7 @@ SH
 test_what_the_captain_does_on_a_notice_reaches_firstmate
 test_a_notice_reply_is_kept_until_it_is_handed_over
 test_what_the_captain_does_starts_a_stopped_team
+test_an_answer_whose_start_did_not_work_is_left_for_the_main_home
 test_a_snooze_leaves_a_stopped_team_stopped
 test_a_started_listener_serves_a_closed_home
 test_a_closed_homes_notice_reply_is_handed_over_once

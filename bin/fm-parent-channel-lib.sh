@@ -127,12 +127,27 @@ fm_parent_channel_destination() {  # <home> <state>
 
 # True when <home> is a local mate whose session its parent stopped on purpose
 # (bin/fm-idle-exit.sh's record, kept through the stop and the relaunch), so a
-# wake queued in that home is read once the parent's next tick starts it again.
+# wake queued in that home is read once the parent starts it again.
 # Sets FM_PARENT_CHANNEL_ID to the mate's id.
 fm_parent_channel_session_closed() {  # <home>
   fm_parent_channel_destination "$1" "$1/state" >/dev/null || return 1
   [ "$FM_PARENT_CHANNEL_ROUTE" = local ] || return 1
   [ -f "$FM_SECONDMATE_PARENT_HOME/state/$FM_PARENT_CHANNEL_ID.idle-exit" ]
+}
+
+# Ask the parent to start <home>'s stopped session now, without waiting for it.
+# A no-op for an open home. Call it after the captain's answer or note is queued
+# and with no lock held: it never fails the caller, because the queued row stays
+# and the parent's tick starts a session this could not.
+fm_parent_channel_wake_session() {  # <home> <trigger>
+  local bin
+  fm_parent_channel_session_closed "$1" || return 0
+  # The parent runs its own copy, so the relaunch uses the parent's code.
+  bin="$FM_SECONDMATE_PARENT_HOME/bin/fm-idle-exit.sh"
+  [ -x "$bin" ] || bin="$_FM_PARENT_CHANNEL_LIB_DIR/fm-idle-exit.sh"
+  env -u FM_ROOT_OVERRIDE -u FM_STATE_OVERRIDE -u FM_DATA_OVERRIDE -u FM_CONFIG_OVERRIDE -u FM_PROJECTS_OVERRIDE \
+    -u FM_PROCEVENT_IN_RUNNER FM_HOME="$FM_SECONDMATE_PARENT_HOME" \
+    "$bin" wake "$FM_PARENT_CHANNEL_ID" --trigger "$2" --detach </dev/null >/dev/null 2>&1 || true
 }
 
 # The outbound parent-channel status path that lives INSIDE <state>, printed,
