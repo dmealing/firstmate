@@ -30,6 +30,8 @@
 # A per-checkout lock in the project's Git directory serializes different
 # tasks across the checks, checkout update, ref transaction, and rollback.
 # tests/fm-merge-local.test.sh covers pinned-head landing and race refusals.
+# After the hold check it asks the Plan whether the task may be merged
+# (bin/fm-plan-merge-lib.sh owns the check; --captain-merge does not pass it).
 # Before the fast-forward it refreshes the task's measured provenance and applies
 # the change-digest pause (fm_change_digest_gate in
 # bin/fm-change-digest-lib.sh): under yolo=on or an away-posture record, a
@@ -53,6 +55,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-afk-contract.sh"
 # shellcheck source=bin/fm-change-digest-lib.sh
 . "$SCRIPT_DIR/fm-change-digest-lib.sh"
+# shellcheck source=bin/fm-plan-merge-lib.sh
+. "$SCRIPT_DIR/fm-plan-merge-lib.sh"
 CAPTAIN_MERGE=false
 if [ "$#" -eq 2 ] && [ "$2" = --captain-merge ]; then
   CAPTAIN_MERGE=true
@@ -215,6 +219,7 @@ case "$hold_status" in
     ;;
 esac
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
+fm_plan_merge_check "$FM_HOME" "$DATA" "$STATE" "$ID" || exit 1
 fm_change_digest_stamp "$DATA" "$ID" "$META" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" 2>/dev/null || true
 away=false
 ! fm_afk_contract_away_present "$STATE" || away=true

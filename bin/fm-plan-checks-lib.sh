@@ -42,7 +42,8 @@
 # reached or the job was parked by an older version, bin/fm-progress-sweep.sh
 # --clear asks again. A finished job with an open check gets the notice below.
 #
-# NOTICE. When a check is still open afterwards, or the Plan could not be read
+# NOTICE. When a check is still open afterwards, the finished task lacks a
+# document its project asks for (the Plan then keeps it at `merged`), or the Plan could not be read
 # or written, the reason goes to stderr and one durable `check` wake is queued
 # per task. <state-dir>/plan-checks-notices holds one line per task already told
 # about; cleanup leaves it alone, so neither a retry nor removal of the task
@@ -62,7 +63,8 @@
 # fm_plan_checks_park returns 2 only to say the Plan could not be reached. A home outside
 # the Plan (bin/fm-plan-parent-lib.sh owns that test, a missing work-axi
 # included), an item the Plan does not hold as this home's open task, and a task
-# with no open check get nothing: no section, no write, no message. A work-axi
+# with no open check and no missing document get nothing: no section, no write,
+# no message. A work-axi
 # whose `stage --help` lacks the two options is never asked to take them; the
 # finish stays as it was before this library and says so once per home.
 #
@@ -203,6 +205,13 @@ _fm_plan_checks_open_line() {
   fm_plan_checks_open | cut -c1-200 | awk '{ printf "%s%s", sep, $0; sep = "; " }'
 }
 
+# The documents FM_PLAN_CHECKS_ITEM lacks, as the reason of a notice, or nothing.
+_fm_plan_checks_documents() {  # <id>
+  local kinds
+  kinds=$(jq -r '[.missingDocuments[]?.kind | gsub("_"; " ")] | join(", ")' <<<"$FM_PLAN_CHECKS_ITEM" 2>/dev/null) || return 0
+  [ -z "$kinds" ] || printf 'it is finished without an approved document (%s), so the Plan does not count it as live; see work-axi document list %s' "$kinds" "$1"
+}
+
 # Settle the parked task <id> in the Plan (PARK above). <quiet> sends no notice.
 # Returns 2 when the Plan could not be reached and should be asked again.
 fm_plan_checks_park() {  # <data-dir> <state-dir> <id> [quiet]
@@ -254,7 +263,7 @@ fm_plan_checks_park() {  # <data-dir> <state-dir> <id> [quiet]
 # Pass the worker's answers for the finished task <id> to the Plan. The flags
 # are the ones its backlog row was closed with and supply the evidence.
 fm_plan_checks_finish() {  # <data-dir> <state-dir> <id> [--pr <url>|--report <path>|--note <text>]...
-  local data=$1 state=$2 id=$3 read_rc=0 help open stage evidence='' number answer text line out reason='' has_not_confirmed=0
+  local data=$1 state=$2 id=$3 read_rc=0 help open documents='' stage evidence='' number answer text line out reason='' has_not_confirmed=0
   local -a args=()
   shift 3
   [ "${FM_BACKLOG_CLOSE_DISCARDED:-0}" != 1 ] || return 0
@@ -266,7 +275,13 @@ fm_plan_checks_finish() {  # <data-dir> <state-dir> <id> [--pr <url>|--report <p
     reason="the Plan could not be read, so the worker's answers were not passed on"
   else
     open=$(fm_plan_checks_open) || open=
-    [ -n "$open" ] || return 0
+    documents=$(_fm_plan_checks_documents "$id")
+    if [ -z "$open" ]; then
+      [ -n "$documents" ] || return 0
+      printf 'plan-checks: %s: %s\n' "$id" "$documents" >&2
+      fm_plan_checks_notice "$state" "$id" "$documents"
+      return 0
+    fi
     help=$(fm_run_timed "$FM_PLAN_CHECKS_TIMEOUT" work-axi stage --help 2>&1) || help=
     if [[ "$help" != *--met* ]] || [[ "$help" != *--not-met* ]]; then
       fm_plan_checks_notice "$state" work-axi \
@@ -311,13 +326,15 @@ fm_plan_checks_finish() {  # <data-dir> <state-dir> <id> [--pr <url>|--report <p
     # before the call is.
     if fm_plan_checks_read "$data" "$id"; then
       open=$(fm_plan_checks_open) || open=
+      documents=$(_fm_plan_checks_documents "$id")
     elif [ -z "$reason" ]; then
       return 0
     fi
-    [ -n "$open" ] || return 0
-    reason="${reason:+$reason; }still open in the Plan: $(_fm_plan_checks_open_line)"
+    [ -n "$open$documents" ] || return 0
+    [ -n "$open" ] || reason=$documents
+    [ -z "$open" ] || reason="${reason:+$reason; }still open in the Plan: $(_fm_plan_checks_open_line)${documents:+; $documents}"
   fi
-  reason="$reason. Correct data/$id/checks.tsv and run bin/fm-tasks-axi.sh done $id again, or settle the check in the Plan. $(_fm_plan_checks_choices "$id")"
+  [ "$reason" = "$documents" ] || reason="$reason. Correct data/$id/checks.tsv and run bin/fm-tasks-axi.sh done $id again, or settle the check in the Plan. $(_fm_plan_checks_choices "$id")"
   printf 'plan-checks: %s: %s\n' "$id" "$reason" >&2
   fm_plan_checks_notice "$state" "$id" "$reason"
 }

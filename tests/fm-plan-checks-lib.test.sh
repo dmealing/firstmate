@@ -350,6 +350,24 @@ test_open_check_leaves_the_task_open_with_one_notice() {
   pass "a not-met check keeps the task open with one notice, and cleanup finishes"
 }
 
+# A merged feature that lacks a document is named, with or without an open check.
+test_missing_document_is_said_once() {
+  local case_dir open
+  for open in none answered unanswered; do
+    case_dir=$(plan_case "missing-document-$open" ship)
+    : > "$case_dir/data/task-x1/launch-brief.md"
+    jq --arg open "$open" '.missingDocuments = [{kind: "test_plan"}]
+      | if $open == "none" then .criteria |= map(.met_at = "2026-01-01") else . end' \
+      "$case_dir/item.json" > "$case_dir/next.json" && mv "$case_dir/next.json" "$case_dir/item.json"
+    [ "$open" != answered ] || answer_all "$case_dir"
+    in_plan "$case_dir" run_teardown "$case_dir" >/dev/null 2>"$case_dir/err" || fail "$open: cleanup failed: $(cat "$case_dir/err")"
+    assert_contains "$(cat "$case_dir/err")" "without an approved document (test plan)" "$open: cleanup ended without naming the document"
+    assert_contains "$(cat "$case_dir/state/.wake-queue")" "work-axi document list task-x1" "$open: the notice does not say where to look"
+    assert_equals 1 "$(notices "$case_dir")" "$open: wrong number of notices"
+  done
+  pass "cleanup of a merged feature names the document it lacks"
+}
+
 test_unanswered_check_uses_not_confirmed() {
   local case_dir line stage_line
   case_dir=$(plan_case unanswered-not-confirmed ship)
@@ -653,6 +671,7 @@ test_replayed_close_passes_the_answers
 test_done_command_passes_the_answers
 test_answered_hold_passes_the_answers
 test_open_check_leaves_the_task_open_with_one_notice
+test_missing_document_is_said_once
 test_unanswered_check_uses_not_confirmed
 test_worker_not_met_and_met_preserved_with_not_confirmed
 test_older_work_axi_without_not_confirmed_keeps_not_met_fallback
