@@ -9,14 +9,29 @@ set -u
 command -v jq >/dev/null 2>&1 || { printf 'ok - skipped (jq is not installed; the weekly list needs it)\n'; exit 0; }
 TMP_ROOT=$(fm_test_tmproot fm-weekly-choices)
 
-# Two homes, and a stand-in work-axi that gives <case>/week.json.
+# Two homes, and a stand-in work-axi that serves <case>/week.json, prs.json,
+# tasks.json, and homes.json.
 make_case() {  # <name>
   CASE="$TMP_ROOT/$1"
   mkdir -p "$CASE/main/data" "$CASE/estate/data" "$CASE/qd" "$(fm_fakebin "$CASE")"
   printf '{"fleetHomes": ["Main=%s/main", "Estate=%s/estate"]}\n' "$CASE" "$CASE" > "$CASE/qd/config.json"
-  printf '#!/usr/bin/env bash\n[ "$*" = "week --since 2026-12-25 --json" ] && cat "%s/week.json"\n' "$CASE" > "$CASE/fakebin/work-axi"
+  cat > "$CASE/fakebin/work-axi" <<SH
+#!/usr/bin/env bash
+case "\$*" in
+  "week --since 2026-12-25 --json") cat "$CASE/week.json" ;;
+  "pr list --state merged --json") cat "$CASE/prs.json" ;;
+  "list --level task --all --json") cat "$CASE/tasks.json" ;;
+  "home list --json") cat "$CASE/homes.json" ;;
+  *) exit 2 ;;
+esac
+SH
   chmod +x "$CASE/fakebin/work-axi"
   printf '{"fix_groups":[],"not_needed":[]}\n' > "$CASE/week.json"
+  printf '{"pull_requests":[]}\n' > "$CASE/prs.json"
+  printf '{"items":[]}\n' > "$CASE/tasks.json"
+  jq -n --arg main "$CASE/main" --arg estate "$CASE/estate" \
+    '{homes: [{name: "main", host: null, records_path: $main}, {name: "estate", host: null, records_path: $estate}]}' \
+    > "$CASE/homes.json"
 }
 
 run_week() {
@@ -75,6 +90,50 @@ test_unread_plan_is_said() {
   pass "a Plan that cannot be read is named, and the choices are still listed"
 }
 
+# Teams that merged work in the window without a missing or recent decisions.md
+# are named; a team that merged nothing is not named.
+test_missing_and_stale_decisions_with_merges() {
+  make_case merged-decisions
+  mkdir -p "$CASE/quiet/data" "$CASE/logged/data"
+  printf '{"fleetHomes": ["Main=%s/main", "Estate=%s/estate", "Quiet=%s/quiet", "Logged=%s/logged"]}\n' \
+    "$CASE" "$CASE" "$CASE" "$CASE" > "$CASE/qd/config.json"
+  jq -n --arg main "$CASE/main" --arg estate "$CASE/estate" --arg quiet "$CASE/quiet" --arg logged "$CASE/logged" \
+    '{homes: [
+      {name: "main", host: null, records_path: $main},
+      {name: "estate", host: null, records_path: $estate},
+      {name: "quiet", host: null, records_path: $quiet},
+      {name: "logged", host: null, records_path: $logged}
+    ]}' > "$CASE/homes.json"
+  # main: merged in window, decisions.md missing -> named
+  # estate: merged in window, decisions.md has only an old row (even mentioning a later date in prose) -> named
+  # quiet: merged only before the window (nothing in the last 7 days), decisions.md missing -> NOT named
+  # logged: merged in window, decisions.md has a recent captain-decided row -> NOT named
+  printf '| 2026-12-20 | Revisit on 2026-12-30 | estate | old | old.md |\n' > "$CASE/estate/data/decisions.md"
+  printf '| 2026-12-29 | Ship it | captain | "Yes" | ok.md |\n' > "$CASE/logged/data/decisions.md"
+  jq -n '{items: [
+    {key: "t-main", home_name: "main"},
+    {key: "t-estate", home_name: "estate"},
+    {key: "t-quiet-old", home_name: "quiet"},
+    {key: "t-logged", home_name: "logged"}
+  ]}' > "$CASE/tasks.json"
+  jq -n '{pull_requests: [
+    {merged_at: "2026-12-28T10:00:00.000Z", task_keys: ["t-main"]},
+    {merged_at: "2026-12-29T12:00:00.000Z", task_keys: ["t-estate"]},
+    {merged_at: "2026-12-20T12:00:00.000Z", task_keys: ["t-quiet-old"]},
+    {merged_at: "2026-12-30T09:00:00.000Z", task_keys: ["t-logged"]}
+  ]}' > "$CASE/prs.json"
+  run_week
+  expect_code 0 "$RC" "merged work checks"
+  assert_contains "$OUT" '- this home: merged work since 2026-12-25, but data/decisions.md is missing' \
+    "team that merged with missing decisions.md is not named"
+  assert_contains "$OUT" '- Estate: merged work since 2026-12-25, but data/decisions.md has no line dated on or after 2026-12-25' \
+    "team that merged with no dated line in the window is not named"
+  assert_not_contains "$OUT" 'Quiet' "team that merged nothing in the window should not be named"
+  assert_not_contains "$OUT" 'Logged' "team with a recent dated line should not be named"
+  pass "teams with merged work and missing or stale decisions.md are named; idle and logged teams are not"
+}
+
 test_week_lists_each_part
 test_empty_week_says_none
 test_unread_plan_is_said
+test_missing_and_stale_decisions_with_merges
