@@ -1074,10 +1074,20 @@ test_real_plan_closes_an_answered_question() {
   real import "$home" --home Test --no-ledger >/dev/null || fail "the copy of q-keyed failed"
   printf 'q-keyed\tsouth\n' | in_plan "$home" captain answers --any-origin --source 'a captured press' >/dev/null \
     || fail "the keyed answer given again failed"
+  # Closed by `done`: one released to go on, one never held.
+  in_plan "$home" run_list_command add q-released "Which tram?" --kind captain --repo sample --epic e >/dev/null || fail "no q-released"
+  ask_on "$home" q-released >/dev/null || fail "asking q-released failed"
+  in_plan "$home" captain answer q-released --decision-file "$(answer_file "$home" south)" --source chat --release >/dev/null \
+    || fail "releasing q-released failed"
+  in_plan "$home" run_list_command "done" q-released >/dev/null || fail "could not finish q-released"
+  in_plan "$home" run_list_command add q-unheld "Which lane?" --kind captain --repo sample --epic e >/dev/null || fail "no q-unheld"
+  real add task q-unheld --parent e --name "Which lane?" --project sample --home Test --asked "test fixture" >/dev/null \
+    || fail "no copy of q-unheld"
+  in_plan "$home" run_list_command "done" q-unheld >/dev/null || fail "could not finish q-unheld"
   # A feature finished with no documents, which the Plan must still hold back.
   real add task feat --parent e --name "Build it" --project sample --home Test --asked "test fixture" >/dev/null || fail "no feature"
   add_work "$home" feat
-  tasks_in "$home" "done" feat --pr https://github.com/example/sample/pull/1 >/dev/null || fail "could not finish feat"
+  in_plan "$home" run_list_command "done" feat --pr https://github.com/example/sample/pull/1 >/dev/null || fail "could not finish feat"
   real import "$home" --home Test --no-ledger >/dev/null || fail "the copy failed"
 
   assert_equals "e research accepted" "$(row q-copied)" "an answered question did not close under its epic"
@@ -1086,6 +1096,8 @@ test_real_plan_closes_an_answered_question() {
   assert_equals "e research accepted" "$(row q-down)" "a question closed while the Plan was down did not close once repeated"
   assert_equals "e research accepted" "$(row q-race)" "a question a refresh added first did not close"
   assert_equals "e research accepted" "$(row q-keyed)" "a repeated keyed answer did not close the question"
+  assert_equals "e research accepted" "$(row q-released)" "a released question closed by done did not close"
+  assert_equals "e research accepted" "$(row q-unheld)" "a never-held question closed by done did not close"
   assert_equals "unsorted-test research accepted" "$(row q-bare)" "an answered question with no place did not close"
   assert_equals "e feature merged" "$(row feat)" "a feature with no documents was let through"
   pass "a question filed and answered closes in the Plan under its epic, and a feature still needs its documents"

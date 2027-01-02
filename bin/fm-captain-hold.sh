@@ -37,6 +37,7 @@
 #   fm-captain-hold.sh park <task-id> --decision-file <path> [--source <provenance>]
 #   fm-captain-hold.sh pr-policy <task-id> <PR-url> <merged|closed|terminal> <close|release>
 #   fm-captain-hold.sh settle-pr <task-id> <PR-url>
+#   fm-captain-hold.sh plan-closes <task-id>   (bin/fm-tasks-axi.sh, before `done`)
 #   fm-captain-hold.sh answers [<legacy-origin> | --any-origin] --source <provenance>   (keyed answers on stdin)
 #   fm-captain-hold.sh reconcile-requests --source-id <source-id> --source <provenance>   (task ids on stdin)
 #   fm-captain-hold.sh bind <source-id> [<legacy-origin> | --any-origin]
@@ -2759,6 +2760,15 @@ plan_question_closes() {  # <task-id>
     || printf 'actionable: question %s closes, but the Plan may keep it as unfinished work: %s\n' "$1" "$(tr '\n' ' ' <<<"$FM_PLAN_JSON" | cut -c1-300)" >&2
 }
 
+command_plan_closes() {
+  local body
+  [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+  task_show "$1" || return 0
+  body=$(show_field "$TASK_SHOW_OUTPUT" body)
+  [ "$(recorded_resolution_mode "$body" || true)" != released ] || DECISION_TEXT=$(newest_recorded_answer "$body")
+  plan_question_closes "$1"
+}
+
 close_answered() {  # <task-id> <release-0-or-1>
   local rc=0
   if [ "$2" = 1 ]; then
@@ -4743,6 +4753,7 @@ case "${1:-}" in
   reconcile) shift; command_reconcile "$@" ;;
   pr-policy) shift; command_pr_policy "$@" ;;
   settle-pr) shift; command_settle_pr "$@" ;;
+  plan-closes) shift; command_plan_closes "$@" ;;
   -h|--help) usage ;;
   *) usage >&2; exit 2 ;;
 esac
