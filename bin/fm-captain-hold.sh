@@ -2795,6 +2795,90 @@ require_answer_source() {  # <task-id> <source-or-empty>
     || fail "task $1 has an open captain call; pass --source \"<where>\" so the captain's words say where they came from; nothing was changed"
 }
 
+# 0 only when the captain's own answer words are an unambiguous approval.
+# A put-off, a question back, a caveat, or a no never counts.
+answer_is_clear_approval() {  # <captain-words>
+  local text lc
+  text=$(printf '%s' "$1" | tr '\r\n\t' '   ' | sed 's/^[[:space:]"'"'"']*//; s/[[:space:]"'"'"']*$//')
+  [ -n "$text" ] || return 1
+  case "$text" in *'?'*) return 1 ;; esac
+  lc=$(printf '%s' "$text" | tr '[:upper:]' '[:lower:]')
+  if printf '%s\n' "$lc" | grep -Eq '(^|[^a-z])(no|not|never|don'\''t|do not|cannot|can'\''t|won'\''t|reject|rejected|decline|declined|drop|dropped|cancel|cancelled|canceled|skip|stop|wait|waiting|hold|holding|later|defer|deferred|snooze|snoozed|someday|park|parked|pause|paused|put off|postpone|postponed|try again|revise|revision|redo|rework|change|instead|but|however|except|unless|maybe|perhaps|unsure|clarify|explain|what|why|how|when|where|which|who|should we|could we|can we|would we|do we|is there)([^a-z]|$)'; then
+    return 1
+  fi
+  printf '%s\n' "$lc" | grep -Eq '^(yes|yep|yeah|approved|approve|accept|accepted|lgtm|looks good|sounds good|go ahead|ship it|do it|proceed|confirmed|agreed)([^a-z]|$)'
+}
+
+# After a captain answer settles a card, keep the Plan in step:
+# 1. If the Plan item needs approval, is unfinished, and has no approval on
+#    record yet, record the approval only when the answer is a clear approval
+#    (never a put-off, question back, or no). When the backlog row is closed
+#    and done_when=accepted, finish it in the Plan too.
+# 2. If the Plan item is still at stage=review with done_when=accepted, print
+#    one line for the team and queue one check wake so a Quarterdeck press
+#    prompts the asking estate at once.
+# A missing or unreadable Plan never blocks or fails the answer.
+sync_plan_after_answer() {  # <task-id> <release-0-or-1> <answer-source>
+  local id=$1 release=$2 answer_source=$3 plan_label item stage done_when needs_approval has_approval item_name open_checks
+  local words summary qkey ctx row_state='' notice
+  command -v work-axi >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 0
+  plan_label=$(fm_plan_home_label "$FM_HOME" "$DATA" 2>/dev/null) || return 0
+  [ -n "$plan_label" ] || return 0
+  item=$(fm_run_timed 10 work-axi show "$id" --json 2>/dev/null) || return 0
+  jq -e '.item.level == "task" and .item.closed_as == null' <<<"$item" >/dev/null 2>&1 || return 0
+  stage=$(jq -r '.item.stage // ""' <<<"$item")
+  done_when=$(jq -r '.item.done_when // ""' <<<"$item")
+  needs_approval=$(jq -r 'if (.item.needs_approval == 1 or .item.needs_approval == true) then "1" else "0" end' <<<"$item")
+  has_approval=$(jq -r 'if any(.decisions[]?; .needs == "approval" and .approval == "approved") then "1" else "0" end' <<<"$item")
+  item_name=$(jq -r '.item.name // ""' <<<"$item")
+  open_checks=$(jq -r '[.criteria[]? | select(.met == 0 or .met == false)] | length' <<<"$item")
+  words=$(decision_words_from_text "$DECISION_TEXT")
+  summary=$(decision_summary_from_text "$DECISION_TEXT")
+
+  if [ "$needs_approval" = 1 ] && [ "$has_approval" = 0 ] && [ "$stage" != accepted ] && [ "$stage" != live ]; then
+    if answer_is_clear_approval "$words"; then
+      qkey=$(jq -r '[.decisions[]? | select(.state == "answered" and .needs != "approval") | .public_key // .key] | last // empty' <<<"$item")
+      if [ -n "$qkey" ]; then
+        ctx="Approval given in question $qkey"
+      elif [ -n "$answer_source" ]; then
+        ctx="Approval given via $answer_source"
+      else
+        ctx="Approval given on captain card"
+      fi
+      fm_run_timed 10 work-axi ask "$id" --key "$id:approval" --needs approval --home "$plan_label" \
+        --question "Approve ${item_name:-$id}?" --context "$ctx" --by firstmate >/dev/null 2>&1 || true
+      if fm_run_timed 10 work-axi answer "$id:approval" --home "$plan_label" --answer "$words" --approval approved --by human >/dev/null 2>&1; then
+        has_approval=1
+      fi
+    fi
+  fi
+
+  if [ "$has_approval" = 1 ] && [ "$release" = 0 ] && [ "$done_when" = accepted ] \
+    && [ "$stage" != accepted ] && [ "$stage" != live ]; then
+    if task_show "$id"; then
+      row_state=$(show_field "$TASK_SHOW_OUTPUT" state)
+    fi
+    if [ "$row_state" = "done" ]; then
+      if [ "$open_checks" -eq 0 ]; then
+        fm_run_timed 10 work-axi stage "$id" accepted --evidence "Captain approved: $summary" >/dev/null 2>&1 || true
+      else
+        fm_plan_checks_finish "$DATA" "$STATE" "$id" --note "Captain approved: $summary" >/dev/null 2>&1 || true
+      fi
+      if item=$(fm_run_timed 10 work-axi show "$id" --json 2>/dev/null); then
+        stage=$(jq -r '.item.stage // ""' <<<"$item" 2>/dev/null) || :
+      fi
+    fi
+  fi
+
+  if [ "$stage" = review ] && [ "$done_when" = accepted ]; then
+    notice="still at review; if this answer accepts it, run work-axi stage $id accepted with the answer as evidence, otherwise ask again or send it back to building"
+    printf 'plan-review: %s %s\n' "$id" "$notice"
+    if [ -d "$STATE" ] && command -v fm_wake_append >/dev/null 2>&1; then
+      fm_wake_append check "review-open:$id" "check: review-open $id: $notice" >/dev/null 2>&1 || true
+    fi
+  fi
+}
+
 command_answer() {
   local id=${1:-} decision_file='' answer_source='' release=0 show state hold_kind body outcome recorded_mode occurrence
   local settle_reason='' settle_decision=''
@@ -2880,6 +2964,7 @@ command_answer() {
     settle_reason="captain answered (repaired${answer_source:+; $answer_source})"
     publish_parent_resolution_then_retire "$id" "$occurrence" "answered (repaired)" "$settle_reason" captain "$settle_decision"
     printf 'repaired: %s\n' "$id"
+    sync_plan_after_answer "$id" 0 "$answer_source"
     return 0
   fi
 
@@ -2906,6 +2991,7 @@ command_answer() {
       remove_interrupted_answer_stamp "$id"
       publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "$outcome" "$settle_reason" captain "$settle_decision"
       printf '%s: %s\n' "$outcome" "$id"
+      sync_plan_after_answer "$id" "$release" "$answer_source"
       return 0
     fi
     write_resolution_record "$id" "$outcome" "$body"
@@ -2919,6 +3005,7 @@ command_answer() {
       || fail "captain-held task $id did not retain its durable resolution record"
     publish_parent_resolution_then_retire "$id" "$occurrence" "$outcome" "$settle_reason" captain "$settle_decision"
     printf '%s: %s\n' "$outcome" "$id"
+    sync_plan_after_answer "$id" "$release" "$answer_source"
     return 0
   fi
 

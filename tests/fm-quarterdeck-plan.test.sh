@@ -1004,6 +1004,114 @@ test_external_hold_without_until_or_dependency_is_refused() {
   pass "external hold without --until and without a waiting task is refused at once naming both ways"
 }
 
+test_real_plan_answered_design_records_approval_only_on_clear_yes() {
+  local home real id out stage approvals
+  real=$REAL_WORK_AXI
+  [ -n "$real" ] || { pass "skip: the real Plan design-approval test needs work-axi"; return 0; }
+  home=$(plan_home real-design-approve)
+  rm -f "$home/work.sqlite"
+  printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$real" > "$home/fakebin/work-axi"
+  real() { WORK_DB_PATH="$home/work.sqlite" QUARTERDECK_HOME="$home/ledger" "$real" "$@"; }
+  real home add Test --role first_mate --records-path "$home" >/dev/null || fail "no scratch Plan"
+  real add initiative i --name I --home Test --asked "test fixture" >/dev/null || fail "no initiative"
+  real add epic e --parent i --name E --home Test --asked "test fixture" >/dev/null || fail "no epic"
+  for id in des-yes des-putoff des-question des-no; do
+    add_work "$home" "$id"
+    real add task "$id" --parent e --type design --name "$id" --home Test --asked "test fixture" >/dev/null || fail "no task $id"
+    real stage "$id" review >/dev/null || fail "stage review $id failed"
+    ask_on "$home" "$id" >/dev/null || fail "ask_on $id failed"
+  done
+
+  # Clear approval records the yes on the job in the Plan with the card answer
+  # as source, so the job finishes with no step by hand.
+  in_plan "$home" captain answer des-yes --decision-file "$(answer_file "$home" "Yes, approve this design")" --source 'captain chat' --release >/dev/null \
+    || fail "answering des-yes failed"
+  approvals=$(real show des-yes --json | jq -c '[.decisions[] | select(.needs == "approval" and .approval == "approved") | {answer, context}]')
+  jq -e 'length == 1 and .[0].answer == "Yes, approve this design" and (.[0].context | test("Approval given"))' <<<"$approvals" >/dev/null \
+    || fail "clear approval was not recorded on des-yes: $approvals"
+  real stage des-yes accepted --evidence "Card answered" >/dev/null \
+    || fail "des-yes could not be finished in the Plan after approval"
+  stage=$(real show des-yes --json | jq -r .item.stage)
+  assert_equals accepted "$stage" "des-yes did not finish as accepted"
+
+  # A put-off, a question back, or a no records no approval and keeps the job unfinished.
+  in_plan "$home" captain answer des-putoff --decision-file "$(answer_file "$home" "Not yet, wait until next week")" --source 'captain chat' --release >/dev/null \
+    || fail "answering des-putoff failed"
+  in_plan "$home" captain answer des-question --decision-file "$(answer_file "$home" "What about caching?")" --source 'captain chat' --release >/dev/null \
+    || fail "answering des-question failed"
+  in_plan "$home" captain answer des-no --decision-file "$(answer_file "$home" "No, try another approach")" --source 'captain chat' --release >/dev/null \
+    || fail "answering des-no failed"
+  for id in des-putoff des-question des-no; do
+    approvals=$(real show "$id" --json | jq -r '[.decisions[] | select(.needs == "approval" and .approval == "approved")] | length')
+    assert_equals 0 "$approvals" "non-approval answer wrongly recorded approval on $id"
+    ! out=$(real stage "$id" accepted --evidence "Card answered" 2>&1) \
+      || fail "$id finished in the Plan without approval: $out"
+    assert_equals review "$(real show "$id" --json | jq -r .item.stage)" "$id did not stay unfinished in the Plan"
+  done
+  pass "a clear yes on a design card records Plan approval and lets it finish; put-off, question, and no record none"
+}
+
+test_answered_review_card_prompts_when_still_at_review() {
+  local home real id out queue
+  real=$REAL_WORK_AXI
+  [ -n "$real" ] || { pass "skip: the real Plan review-prompt test needs work-axi"; return 0; }
+  home=$(plan_home real-review-prompt)
+  rm -f "$home/work.sqlite"
+  printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$real" > "$home/fakebin/work-axi"
+  real() { WORK_DB_PATH="$home/work.sqlite" QUARTERDECK_HOME="$home/ledger" "$real" "$@"; }
+  real home add Test --role first_mate --records-path "$home" >/dev/null || fail "no scratch Plan"
+  real add initiative i --name I --home Test --asked "test fixture" >/dev/null || fail "no initiative"
+  real add epic e --parent i --name E --home Test --asked "test fixture" >/dev/null || fail "no epic"
+
+  for id in rev-open rev-building rev-done rev-live rev-unread; do
+    add_work "$home" "$id"
+  done
+  real add task rev-open --parent e --type research --done-when accepted --name rev-open --home Test --asked "test fixture" >/dev/null
+  real stage rev-open review >/dev/null
+  real add task rev-building --parent e --type research --done-when accepted --name rev-building --home Test --asked "test fixture" >/dev/null
+  real stage rev-building building >/dev/null
+  real add task rev-done --parent e --type research --done-when accepted --name rev-done --home Test --asked "test fixture" >/dev/null
+  real stage rev-done accepted --evidence "already accepted" >/dev/null
+  real add task rev-live --parent e --type bug --done-when live --name rev-live --home Test --bug "crash" >/dev/null
+  real stage rev-live review >/dev/null
+  real add task rev-unread --parent e --type research --done-when accepted --name rev-unread --home Test --asked "test fixture" >/dev/null
+  real stage rev-unread review >/dev/null
+
+  for id in rev-open rev-building rev-done rev-live rev-unread; do
+    ask_on "$home" "$id" >/dev/null || fail "ask_on $id failed"
+  done
+
+  # 1. At review with done_when=accepted -> prints prompt line and queues wake.
+  out=$(in_plan "$home" captain answer rev-open --decision-file "$(answer_file "$home" "Make the smaller version")" --source 'captain chat' 2>&1) \
+    || fail "answering rev-open failed: $out"
+  assert_contains "$out" "still at review" "missing review-open prompt for rev-open: $out"
+  assert_contains "$out" "work-axi stage rev-open accepted" "missing stage command for rev-open: $out"
+  queue=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
+  assert_contains "$queue" "review-open rev-open" "missing review-open wake for rev-open: $queue"
+
+  # 2. Other stage (building), already accepted, or done_when=live -> no prompt line.
+  for id in rev-building rev-done rev-live; do
+    out=$(in_plan "$home" captain answer "$id" --decision-file "$(answer_file "$home" "Looks fine")" --source 'captain chat' 2>&1) \
+      || fail "answering $id failed: $out"
+    assert_not_contains "$out" "still at review" "unexpected review-open prompt for $id: $out"
+  done
+
+  # 3. Failed Plan read never blocks the answer.
+  cat > "$home/fakebin/work-axi" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  show) echo "error: database is locked" >&2; exit 1 ;;
+  *) exit 0 ;;
+esac
+SH
+  chmod +x "$home/fakebin/work-axi"
+  out=$(in_plan "$home" captain answer rev-unread --decision-file "$(answer_file "$home" "Try again")" --source 'captain chat' 2>&1) \
+    || fail "failed Plan read blocked answering rev-unread: $out"
+  assert_contains "$out" "answered: rev-unread" "answer did not succeed when Plan read failed: $out"
+  assert_not_contains "$out" "still at review" "unreadable Plan wrongly emitted review prompt: $out"
+  pass "answering a review card prompts when still at review with done_when=accepted, skips other states, and survives Plan read errors"
+}
+
 test_question_lands_on_its_work
 test_marked_answer_needs_words
 test_question_row_uses_its_origin
@@ -1041,4 +1149,6 @@ test_question_with_origin_adds_no_plan_task
 test_sync_refusal_lifts_hold_and_wakes_main_while_exit1_keeps_hold
 test_list_refused_hold_leaves_plan_and_list_unchanged
 test_external_hold_without_until_or_dependency_is_refused
+test_real_plan_answered_design_records_approval_only_on_clear_yes
+test_answered_review_card_prompts_when_still_at_review
 require_no_writes_outside_quarterdeck_home
