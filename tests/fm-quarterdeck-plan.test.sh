@@ -931,6 +931,220 @@ test_sync_refusal_lifts_hold_and_wakes_main_while_exit1_keeps_hold() {
   pass "sync lifts the hold and wakes main on an explicit refusal, while exit 1 keeps the hold for retry"
 }
 
+test_list_refused_hold_leaves_plan_and_list_unchanged() {
+  local home before out
+  home=$(plan_home list-refuse-hold work-a work-b)
+  add_work "$home" work-a
+  add_work "$home" work-b
+  in_plan "$home" run_list_command hold work-b --kind parked --reason "earlier pause" --until 2099-01-01 >/dev/null \
+    || fail "setting the earlier pause on work-b failed"
+  before=$(cat "$home/data/backlog.md")
+
+  for id in work-a work-b; do
+    ! out=$(in_plan "$home" run_list_command hold "$id" --kind parked --reason "wait (for move)" --until 2099-02-01 2>&1) \
+      || fail "hold with parentheses succeeded on $id: $out"
+    assert_contains "$out" "parentheses" "parentheses refusal unclear on $id: $out"
+
+    ! out=$(in_plan "$home" run_list_command hold "$id" --kind parked --reason $'line one\nline two' --until 2099-02-01 2>&1) \
+      || fail "hold with newline succeeded on $id: $out"
+    assert_contains "$out" "single line" "newline refusal unclear on $id: $out"
+
+    ! out=$(in_plan "$home" run_list_command hold "$id" --kind parked --reason "typo flag" --untill 2099-02-01 2>&1) \
+      || fail "hold with unknown flag succeeded on $id: $out"
+    assert_contains "$out" "--untill" "unknown flag refusal unclear on $id: $out"
+
+    ! out=$(in_plan "$home" run_list_command hold "$id" --kind parked --reason "extra arg" --until 2099-02-01 extra-arg 2>&1) \
+      || fail "hold with extra arg succeeded on $id: $out"
+    assert_contains "$out" "extra-arg" "extra argument refusal unclear on $id: $out"
+  done
+
+  assert_equals "$before" "$(cat "$home/data/backlog.md")" "a list-refused hold changed backlog.md"
+  [ -z "$(plan_open_holds "$home" work-a)" ] || fail "a list-refused hold reached the Plan for work-a"
+  assert_equals "earlier pause" "$(plan_open_holds "$home" work-b)" "a list-refused hold replaced the earlier Plan hold on work-b"
+  [ ! -s "$home/state/plan-waiting.jsonl" ] || fail "a list-refused hold queued a Plan retry"
+
+  in_plan "$home" run_list_command hold work-a --kind parked --reason "valid pause" --until 2099-02-01 >/dev/null \
+    || fail "valid hold after refusals failed"
+  assert_equals "valid pause" "$(plan_open_holds "$home" work-a)" "valid hold was not saved to the Plan"
+  assert_contains "$(tasks_in "$home" show work-a --full)" "hold_reason: valid pause" "valid hold was not saved to the list"
+  pass "a hold the list refuses fails before touching the Plan, preserving both lists with and without an earlier hold"
+}
+
+test_external_hold_without_until_or_dependency_is_refused() {
+  local home before out
+  # 1. With questions=plan
+  home=$(plan_home ext-hold-plan work-a work-b)
+  add_work "$home" work-a
+  add_work "$home" work-b
+  before=$(cat "$home/data/backlog.md")
+  ! out=$(in_plan "$home" run_list_command hold work-a --kind external --reason "waiting on vendor" 2>&1) \
+    || fail "external hold without --until or dependency succeeded: $out"
+  assert_contains "$out" "--until" "external hold refusal omitted --until: $out"
+  assert_contains "$out" "needs" "external hold refusal omitted task dependency option: $out"
+  assert_equals "$before" "$(cat "$home/data/backlog.md")" "refused external hold changed backlog.md"
+  [ -z "$(plan_open_holds "$home" work-a)" ] || fail "refused external hold reached the Plan"
+
+  # Giving --until succeeds and saves to Plan and list.
+  in_plan "$home" run_list_command hold work-a --kind external --reason "waiting on vendor" --until 2099-02-01 >/dev/null \
+    || fail "external hold with --until failed"
+  assert_equals "waiting on vendor" "$(plan_open_holds "$home" work-a)" "external hold with --until was not saved to Plan"
+
+  # Waiting on another task allows external hold without --until.
+  tasks_in "$home" block work-b --by work-a >/dev/null || fail "blocking work-b failed"
+  in_plan "$home" run_list_command hold work-b --kind external --reason "waiting on work-a" >/dev/null \
+    || fail "external hold on blocked task failed"
+
+  # 2. Without questions=plan, undated external hold with no dependency is still refused.
+  sed -i.bak '/^questions=/d' "$home/config/quarterdeck"
+  add_work "$home" work-c
+  ! out=$(in_plan "$home" run_list_command hold work-c --kind external --reason "no end" 2>&1) \
+    || fail "external hold without questions=plan succeeded with no end: $out"
+  assert_contains "$out" "--until" "external hold refusal without questions=plan omitted --until: $out"
+  assert_contains "$out" "block" "external hold refusal without questions=plan omitted block option: $out"
+  pass "external hold without --until and without a waiting task is refused at once naming both ways"
+}
+
+test_real_plan_answered_design_records_approval_only_on_clear_yes() {
+  local home real id out stage approvals
+  real=$REAL_WORK_AXI
+  [ -n "$real" ] || { pass "skip: the real Plan design-approval test needs work-axi"; return 0; }
+  home=$(plan_home real-design-approve)
+  rm -f "$home/work.sqlite"
+  printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$real" > "$home/fakebin/work-axi"
+  real() { WORK_DB_PATH="$home/work.sqlite" QUARTERDECK_HOME="$home/ledger" "$real" "$@"; }
+  real home add Test --role first_mate --records-path "$home" >/dev/null || fail "no scratch Plan"
+  real add initiative i --name I --home Test --asked "test fixture" >/dev/null || fail "no initiative"
+  real add epic e --parent i --name E --home Test --asked "test fixture" >/dev/null || fail "no epic"
+  for id in des-yes des-putoff des-question des-no des-unasked des-if des-after des-old; do
+    add_work "$home" "$id"
+    real add task "$id" --parent e --type design --name "$id" --home Test --asked "test fixture" >/dev/null || fail "no task $id"
+    real stage "$id" review >/dev/null || fail "stage review $id failed"
+    ask_on "$home" "$id" >/dev/null || fail "ask_on $id failed"
+  done
+  for id in des-yes des-putoff des-question des-no des-if des-after; do
+    real ask "$id" --key "$id-ok" --needs approval --home Test --question "Approve $id?" >/dev/null \
+      || fail "no approval question on $id"
+  done
+
+  # Clear approval records the yes on the job in the Plan with the card answer
+  # as source, so the job finishes with no step by hand.
+  in_plan "$home" captain answer des-yes --decision-file "$(answer_file "$home" "Yes.")" --source 'captain chat' --release >/dev/null \
+    || fail "answering des-yes failed"
+  approvals=$(real show des-yes --json | jq -c '[.decisions[] | select(.needs == "approval" and .approval == "approved") | {answer, context}]')
+  jq -e 'length == 1 and .[0].answer == "Yes."' <<<"$approvals" >/dev/null \
+    || fail "clear approval was not recorded on des-yes: $approvals"
+  real stage des-yes accepted --evidence "Card answered" >/dev/null \
+    || fail "des-yes could not be finished in the Plan after approval"
+  stage=$(real show des-yes --json | jq -r .item.stage)
+  assert_equals accepted "$stage" "des-yes did not finish as accepted"
+
+  # A put-off, a question back, a no, a conditional yes, or a yes to a card
+  # that asked for no approval records no approval and keeps the job unfinished.
+  in_plan "$home" captain answer des-putoff --decision-file "$(answer_file "$home" "Not yet, wait until next week")" --source 'captain chat' --release >/dev/null \
+    || fail "answering des-putoff failed"
+  in_plan "$home" captain answer des-question --decision-file "$(answer_file "$home" "What about caching?")" --source 'captain chat' --release >/dev/null \
+    || fail "answering des-question failed"
+  in_plan "$home" captain answer des-no --decision-file "$(answer_file "$home" "No, try another approach")" --source 'captain chat' --release >/dev/null \
+    || fail "answering des-no failed"
+  in_plan "$home" captain answer des-unasked --decision-file "$(answer_file "$home" "Yes")" --source 'captain chat' --release >/dev/null \
+    || fail "answering des-unasked failed"
+  in_plan "$home" captain answer des-if --decision-file "$(answer_file "$home" "Yes, if you add rate limiting")" --source 'captain chat' --release >/dev/null \
+    || fail "answering des-if failed"
+  in_plan "$home" captain answer des-after --decision-file "$(answer_file "$home" "Approved after you fix the empty state")" --source 'captain chat' --release >/dev/null \
+    || fail "answering des-after failed"
+  for id in des-putoff des-question des-no des-unasked des-if des-after; do
+    approvals=$(real show "$id" --json | jq -r '[.decisions[] | select(.needs == "approval" and .approval == "approved")] | length')
+    assert_equals 0 "$approvals" "non-approval answer wrongly recorded approval on $id"
+    ! out=$(real stage "$id" accepted --evidence "Card answered" 2>&1) \
+      || fail "$id finished in the Plan without approval: $out"
+    assert_equals review "$(real show "$id" --json | jq -r .item.stage)" "$id did not stay unfinished in the Plan"
+  done
+  real ask des-old --key des-old-ok --needs approval --home Test --question "Approve des-old?" >/dev/null \
+    || fail "no approval question on des-old"
+  real answer des-old-ok --home Test --answer "Yes" --approval approved --by human >/dev/null || fail "no older approval"
+  tasks_in "$home" "done" des-old >/dev/null || fail "closing the des-old row failed"
+  in_plan "$home" captain answer des-old --decision-file "$(answer_file "$home" "No, redo it")" --source 'captain chat' >/dev/null \
+    || fail "answering des-old failed"
+  assert_equals review "$(real show des-old --json | jq -r .item.stage)" "a no finished a job with an older approval"
+
+  add_work "$home" des-check
+  real add task des-check --parent e --type design --name des-check --criterion "The page loads" --home Test --asked "test fixture" >/dev/null \
+    || fail "no task des-check"
+  real stage des-check review >/dev/null || fail "stage review des-check failed"
+  ask_on "$home" des-check >/dev/null || fail "ask_on des-check failed"
+  real ask des-check --key des-check-ok --needs approval --home Test --question "Approve des-check?" >/dev/null \
+    || fail "no approval question on des-check"
+  mkdir -p "$home/data/des-check"
+  printf '1\tmet\tloaded it\n' > "$home/data/des-check/checks.tsv"
+  tasks_in "$home" "done" des-check >/dev/null || fail "closing the des-check row failed"
+  in_plan "$home" captain answer des-check --decision-file "$(answer_file "$home" "Yes")" --source 'captain chat' >/dev/null \
+    || fail "answering des-check failed"
+  assert_equals accepted "$(real show des-check --json | jq -r .item.stage)" "an approved job with an answered open check did not finish"
+
+  pass "a clear yes on a design card records Plan approval and lets it finish; anything else records none"
+}
+
+test_answered_review_card_prompts_when_still_at_review() {
+  local home real id out queue
+  real=$REAL_WORK_AXI
+  [ -n "$real" ] || { pass "skip: the real Plan review-prompt test needs work-axi"; return 0; }
+  home=$(plan_home real-review-prompt)
+  rm -f "$home/work.sqlite"
+  printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$real" > "$home/fakebin/work-axi"
+  real() { WORK_DB_PATH="$home/work.sqlite" QUARTERDECK_HOME="$home/ledger" "$real" "$@"; }
+  real home add Test --role first_mate --records-path "$home" >/dev/null || fail "no scratch Plan"
+  real add initiative i --name I --home Test --asked "test fixture" >/dev/null || fail "no initiative"
+  real add epic e --parent i --name E --home Test --asked "test fixture" >/dev/null || fail "no epic"
+
+  for id in rev-open rev-building rev-done rev-live rev-unread; do
+    add_work "$home" "$id"
+  done
+  real add task rev-open --parent e --type research --done-when accepted --name rev-open --home Test --asked "test fixture" >/dev/null
+  real stage rev-open review >/dev/null
+  real add task rev-building --parent e --type research --done-when accepted --name rev-building --home Test --asked "test fixture" >/dev/null
+  real stage rev-building building >/dev/null
+  real add task rev-done --parent e --type research --done-when accepted --name rev-done --home Test --asked "test fixture" >/dev/null
+  real stage rev-done accepted --evidence "already accepted" >/dev/null
+  real add task rev-live --parent e --type bug --done-when live --name rev-live --home Test --bug "crash" >/dev/null
+  real stage rev-live review >/dev/null
+  real add task rev-unread --parent e --type research --done-when accepted --name rev-unread --home Test --asked "test fixture" >/dev/null
+  real stage rev-unread review >/dev/null
+
+  for id in rev-open rev-building rev-done rev-live rev-unread; do
+    ask_on "$home" "$id" >/dev/null || fail "ask_on $id failed"
+  done
+
+  # 1. At review with done_when=accepted -> prints prompt line and queues wake.
+  out=$(in_plan "$home" captain answer rev-open --decision-file "$(answer_file "$home" "Make the smaller version")" --source 'captain chat' 2>&1) \
+    || fail "answering rev-open failed: $out"
+  assert_contains "$out" "still at review" "missing review-open prompt for rev-open: $out"
+  assert_contains "$out" "work-axi stage rev-open accepted" "missing stage command for rev-open: $out"
+  queue=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
+  assert_contains "$queue" "review-open rev-open" "missing review-open wake for rev-open: $queue"
+
+  # 2. Other stage (building), already accepted, or done_when=live -> no prompt line.
+  for id in rev-building rev-done rev-live; do
+    out=$(in_plan "$home" captain answer "$id" --decision-file "$(answer_file "$home" "Looks fine")" --source 'captain chat' 2>&1) \
+      || fail "answering $id failed: $out"
+    assert_not_contains "$out" "still at review" "unexpected review-open prompt for $id: $out"
+  done
+
+  # 3. Failed Plan read never blocks the answer.
+  cat > "$home/fakebin/work-axi" <<'SH'
+#!/usr/bin/env bash
+case "${1:-}" in
+  show) echo "error: database is locked" >&2; exit 1 ;;
+  *) exit 0 ;;
+esac
+SH
+  chmod +x "$home/fakebin/work-axi"
+  out=$(in_plan "$home" captain answer rev-unread --decision-file "$(answer_file "$home" "Try again")" --source 'captain chat' 2>&1) \
+    || fail "failed Plan read blocked answering rev-unread: $out"
+  assert_contains "$out" "answered: rev-unread" "answer did not succeed when Plan read failed: $out"
+  assert_not_contains "$out" "still at review" "unreadable Plan wrongly emitted review prompt: $out"
+  pass "answering a review card prompts when still at review with done_when=accepted, skips other states, and survives Plan read errors"
+}
+
 test_question_lands_on_its_work
 test_marked_answer_needs_words
 test_question_row_uses_its_origin
@@ -966,4 +1180,8 @@ test_a_refusal_leaves_the_text_as_it_was
 test_a_question_only_the_page_refuses_leaves_the_plan
 test_question_with_origin_adds_no_plan_task
 test_sync_refusal_lifts_hold_and_wakes_main_while_exit1_keeps_hold
+test_list_refused_hold_leaves_plan_and_list_unchanged
+test_external_hold_without_until_or_dependency_is_refused
+test_real_plan_answered_design_records_approval_only_on_clear_yes
+test_answered_review_card_prompts_when_still_at_review
 require_no_writes_outside_quarterdeck_home

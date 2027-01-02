@@ -149,20 +149,52 @@ fm_plan_epic_of() {  # <key>
   case "$FM_PLAN_EPIC" in ''|unsorted|unsorted-*) FM_PLAN_EPIC=; return 1 ;; esac
 }
 
+# Set FM_PLAN_PROJECT to the name of the Plan's project for <repo>, a backlog
+# row's repository: the one with the origin of the clone in <projects-dir>/<repo>,
+# else the one named <repo>, else the only one whose repository is called <repo>.
+# Returns 1 when there is none, 2 when the Plan could not be read.
+fm_plan_project_of() {  # <projects-dir> <repo>
+  local origin ref out name=${2##*/}
+  FM_PLAN_PROJECT=
+  origin=$(git -C "$1/$2" config --local --get remote.origin.url 2>/dev/null) || origin=
+  for ref in "$origin" "$2"; do
+    [ -n "$ref" ] || continue
+    if out=$(work-axi project show "$ref" --json 2>&1); then
+      FM_PLAN_PROJECT=$(jq -r '.project.name // empty' <<<"$out" 2>/dev/null)
+      [ -n "$FM_PLAN_PROJECT" ] || return 2
+      return 0
+    fi
+    case "$out" in *'unknown project'*) ;; *) return 2 ;; esac
+  done
+  out=$(work-axi project list --json 2>/dev/null) || return 2
+  FM_PLAN_PROJECT=$(jq -r --arg name "$name" '[.projects[] | select((.origin // "" | split("/") | last) == $name) | .name]
+    | if length == 1 then .[0] else empty end' <<<"$out" 2>/dev/null) || return 2
+  [ -n "$FM_PLAN_PROJECT" ]
+}
+
+# True when a project of the Plan asks for documents or sizes.
+fm_plan_has_rules() {
+  local name
+  while IFS= read -r name; do
+    work-axi project show "$name" --json 2>/dev/null \
+      | jq -e '(.document_rules // [] | length > 0) or .project.size_since != null' >/dev/null 2>&1 && return 0
+  done < <(work-axi project list --json 2>/dev/null | jq -r '.projects[]?.name' 2>/dev/null)
+  return 1
+}
+
 # Record task <id> in the Plan at its place: `--parent <epic>`,
-# `--new-epic <name> --initiative <key>`, or `--unsorted <why>`. <repo>, the
-# row's repository, becomes its project when the Plan knows that project, and is
-# left off otherwise. A task the Plan already holds as this home's task is moved
+# `--new-epic <name> --initiative <key>`, or `--unsorted <why>`. <project>,
+# when there is one, is its project there (fm_plan_project_of). A task the Plan already holds as this home's task is moved
 # there, or for `--unsorted` gets the reason as a note. A key held by anything
 # else is left alone and sets FM_PLAN_KEY_TAKEN=1.
-# Further work-axi add flags (such as --asked, --piece-of, --bug, --urgent, and
-# --type) may follow the place; they reach a new task only. When work-axi holds
+# Further work-axi add flags (such as --asked, --right-away, --piece-of, --bug, --urgent,
+# --size-hours, and --type) may follow the place; they reach a new task only. When work-axi holds
 # a new task back as a waiting idea instead of adding it to the Plan,
 # FM_PLAN_HELD_BACK=1 is set and fm_plan_record returns 0.
 # FM_PLAN_ADD holds the work-axi arguments that add it. Prints work-axi's error on
 # failure.
-fm_plan_record() {  # <label> <id> <title> <kind> <repo> <place-flag> <value> [--initiative <key>] [<add-flag>...]
-  local label=$1 id=$2 repo=$5 out rc=0 arg type='' skip_next=0
+fm_plan_record() {  # <label> <id> <title> <kind> <project> <place-flag> <value> [--initiative <key>] [<add-flag>...]
+  local label=$1 id=$2 project=$5 out rc=0 arg type='' skip_next=0
   # shellcheck disable=SC2034 # Read by bin/fm-tasks-axi.sh.
   FM_PLAN_KEY_TAKEN=0
   # shellcheck disable=SC2034 # Read by bin/fm-tasks-axi.sh.
@@ -183,18 +215,8 @@ fm_plan_record() {  # <label> <id> <title> <kind> <repo> <place-flag> <value> [-
   done
   [ -z "$type" ] || FM_PLAN_ADD+=(--type "$type")
   FM_PLAN_ADD+=("$@")
-  if [ -n "$repo" ]; then
-    out=$(work-axi "${FM_PLAN_ADD[@]}" --project "$repo" --json 2>&1) || rc=$?
-    case "$rc:$out" in
-      0:*) ;;
-      *'unknown project'*) repo='' ;;
-      *) FM_PLAN_ADD+=(--project "$repo") ;;
-    esac
-  fi
-  if [ -z "$repo" ]; then
-    rc=0
-    out=$(work-axi "${FM_PLAN_ADD[@]}" --json 2>&1) || rc=$?
-  fi
+  [ -z "$project" ] || FM_PLAN_ADD+=(--project "$project")
+  out=$(work-axi "${FM_PLAN_ADD[@]}" --json 2>&1) || rc=$?
   if [ "$rc" -eq 0 ]; then
     if jq -e '(.result == "suggested" or .result == "already_suggested") or (.idea != null and .item == null)' <<<"$out" >/dev/null 2>&1; then
       # shellcheck disable=SC2034 # Read by bin/fm-tasks-axi.sh.

@@ -180,6 +180,8 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-plan-session-lib.sh` | Record a session's end in the Quarterdeck Plan before teardown or relaunch, falling back to the waiting file |
 | `fm-plan-refresh.sh`     | Copy this home's records into the Quarterdeck Plan in the background, right after a change, then log each differing project, estate, or approval item by name |
 | `fm-plan-start-lib.sh`   | Ask the Plan whether a task may start or relaunch before spawning, and record every refusal and skipped check |
+| `fm-plan-merge-lib.sh`   | Ask the Plan before a merge whether the task has the approved documents it needs, and record every refusal and skipped check |
+| `fm-weekly-choices.sh`   | Print the weekly list of what was decided without the captain: our own choices, large groups of bug fixes, and five documents marked as not needed |
 | `fm-plan-checks-lib.sh`  | List a task's Plan checks in its launch brief, and pass the worker's answers to the Plan when the task finishes |
 | `fm-tasks-axi-lib.sh`    | Shared backlog-backend selector, `tasks-axi` compatibility probe, and ready/held queue ordering |
 | `fm-queue-order-lib.sh`  | Shared reader, validator, lock, atomic writer, and Do-it-now/Next promoter for per-home `data/queue-order` ([contract](configuration.md#queue-order-dataqueue-order)) |
@@ -225,7 +227,7 @@ The shared no-mistakes gate lifecycle boundary is summarized in [architecture.md
 | `fm-pr-merge.sh`         | Record PR metadata, merge a task's canonical full GitHub, GitLab, or Forgejo URL, refuse a Gerrit change because firstmate never submits one, then refuse an outcome it cannot prove landed or queued |
 | `fm-pr-state.sh`         | Read-only: print one line per GitHub pull-request blocker it can see, reporting on checks that have reported rather than verdicting merge-readiness |
 | `fm-pr-reviewers.sh`     | Read-only: suggest reviewers from GitHub's own author mapping of recent commits on a pull request's changed files, never requesting one |
-| `fm-merge-outcome-lib.sh` | Publish a confirmed merge's durable, role-routed supervision outcome                 |
+| `fm-merge-outcome-lib.sh` | Publish a confirmed merge's durable, role-routed supervision outcome, and decide post-merge automatic cleanup |
 | `fm-merge-authority-lib.sh` | Resolve merge authority at the gate, persist it against the accepted canonical PR, and identity-check its later poll consumption |
 | `fm-parent-channel-lib.sh` | Resolve a secondmate home's parent channel and append a captain-facing outcome line to it at most once |
 | `fm-promote.sh`          | Promote a scout task in place to a protected ship task with an explicit delivery mode, write the ship instructions carrying that mode's definition of done, append a `working:` status line recording that the design step finished and the build started, and supersede the task's brief so a later relaunch cannot revive stale scout delivery text |

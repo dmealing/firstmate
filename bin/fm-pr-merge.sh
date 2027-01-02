@@ -235,6 +235,10 @@
 # retains the lock until the accepted merge authority is persisted against the
 # still-matching task metadata.
 #
+# After the captain-hold check the Plan is asked whether the task may be merged,
+# because a feature can need approved documents first. --captain-merge does not
+# pass a no. bin/fm-plan-merge-lib.sh owns the check.
+#
 # A ship worker's change digest (bin/fm-change-digest-lib.sh, meaning in
 # docs/change-digest.md) can record tripped focus rules in its flags. After the
 # captain-hold check, a merge of a task whose digest for this PR has flags, or
@@ -306,6 +310,8 @@ STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 . "$SCRIPT_DIR/fm-afk-contract.sh"
 # shellcheck source=bin/fm-change-digest-lib.sh
 . "$SCRIPT_DIR/fm-change-digest-lib.sh"
+# shellcheck source=bin/fm-plan-merge-lib.sh
+. "$SCRIPT_DIR/fm-plan-merge-lib.sh"
 DATA="${FM_DATA_OVERRIDE:-$FM_HOME/data}"
 
 if [ "$#" -lt 2 ]; then
@@ -2069,6 +2075,7 @@ require_current_away_authority || away_status=$?
 require_recorded_pr_identity || exit 1
 record_pr_metadata || exit 1
 require_released_captain_hold || exit 1
+fm_plan_merge_check "$FM_HOME" "$DATA" "$STATE" "$ID" || exit 1
 fm_change_digest_gate "$DATA" "$ID" "$META" "$URL" "$FM_PR_AWAY_POSTURE" "$CAPTAIN_MERGE" || exit 1
 
 # Accepted confused-agent-grade limitation, as in bin/fm-lease-lib.sh, not an

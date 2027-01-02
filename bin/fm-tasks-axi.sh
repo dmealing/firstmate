@@ -23,8 +23,12 @@
 # writing. If the Plan write fails the row stays, the finishing command is
 # printed, and the exit is 1. A row that already exists needs no flag, and neither
 # does a captain question (`--kind captain`). Elsewhere `add` is unchanged.
-# These flags never reach tasks-axi. The row's repository becomes its project in
-# the Plan when the Plan knows that project.
+# These flags never reach tasks-axi. The Plan's project for the row's repository
+# (fm_plan_project_of in bin/fm-plan-parent-lib.sh) becomes the task's project.
+# When the Plan has none, one line on stderr says so and the task has no
+# project. A new feature with no such project, or with no --repo, is refused
+# before the row is written, once any project of the Plan asks for documents or
+# sizes, since those rules are found through the project.
 #
 # Every successful backlog change, `add` included, then starts
 # bin/fm-plan-refresh.sh, which copies it to the Plan in the background. In a
@@ -32,9 +36,11 @@
 # the hold bin/fm-captain-hold.sh put there (bin/fm-quarterdeck.sh work-release).
 #
 # `add` also takes the Plan's reason flags - at most one of --asked "<words, or
-# card or note id>", --piece-of <task, card or note id>, --bug "<what is
-# broken>", or --urgent "<why it cannot wait>" - plus --type <work type>
-# (defaulting to bug with --bug or --urgent), which it forwards to the Plan
+# card or note id>", --right-away "<the captain's words>" (opens Fix right away;
+# --asked alone will stop opening it), --piece-of <task, card or note id>,
+# --bug "<what is broken>", or --urgent "<why it cannot wait>" - plus --type
+# <work type> (defaulting to bug with --bug or --urgent) and --size-hours
+# <number>, the rough size in agent hours, which it forwards to the Plan
 # write and keeps from tasks-axi, never recording a task as approved unless a
 # reason was given. work-axi add --help owns their values and when the Plan
 # takes a new task straight in or holds it back as a waiting idea. When the Plan
@@ -99,11 +105,18 @@
 #     everything unchanged and printing the exact `bin/fm-captain-hold.sh`
 #     command to use; a pause hold (`hold_kind = parked`) that asks nothing is
 #     unaffected;
-#   - with questions in the Plan (docs/quarterdeck.md), a `hold` of kind parked,
-#     future or external that names nothing to end it: a later day in `--until`,
-#     or, except for external, the captain's own words in `--asked`. The hold is
-#     then saved to the Plan with that end as well; `--asked` is not given to
-#     tasks-axi. A `load` or captain hold needs neither;
+#   - a `hold` that tasks-axi would refuse (unknown flags, extra arguments,
+#     missing or blank --reason, parentheses or a line break in --reason,
+#     invalid --kind or --until), so no refused hold is ever written to the
+#     Plan;
+#   - a `hold --kind external` without `--until` and without a task it waits
+#     for (either `blocked_by` in the backlog or a Plan dependency), naming
+#     both ways to give it an end;
+#   - with questions in the Plan (docs/quarterdeck.md), a `hold` of kind parked
+#     or future that names nothing to end it: a later day in `--until`, or the
+#     captain's own words in `--asked`. The hold is then saved to the Plan with
+#     that end as well; `--asked` is not given to tasks-axi. A `load` or
+#     captain hold needs neither;
 #   - a data directory that cannot be resolved, or whose backend configuration
 #     cannot be read (bin/fm-tasks-axi-lib.sh owns that diagnostic);
 #   - a markdown `<data>/backlog.md` that is itself a symlink, because the
@@ -222,7 +235,7 @@ case "${1:-}" in
 esac
 
 CAPTAIN=0 EPIC='' NEW_EPIC='' INITIATIVE='' UNSORTED='' PARENT_FLAGS=0 ADD=0
-REASON_FLAGS=() WORK_TYPE=''
+REASON_FLAGS=() WORK_TYPE='' SIZE_HOURS=''
 case "${1:-}" in
   add|create)
     ADD=1
@@ -247,7 +260,7 @@ case "${1:-}" in
           esac
           [ "$flag" = --initiative ] || PARENT_FLAGS=$((PARENT_FLAGS + 1))
           ;;
-        --asked|--piece-of|--bug|--urgent|--type|--asked=*|--piece-of=*|--bug=*|--urgent=*|--type=*)
+        --asked|--right-away|--piece-of|--bug|--urgent|--type|--size-hours|--asked=*|--right-away=*|--piece-of=*|--bug=*|--urgent=*|--type=*|--size-hours=*)
           flag=${1%%=*}
           if [ "$flag" = "$1" ]; then
             [ "$#" -gt 1 ] || fail "$flag needs a value"
@@ -259,6 +272,9 @@ case "${1:-}" in
           case "$value" in *[![:space:]]*) ;; *) fail "$flag needs a value" ;; esac
           if [ "$flag" = --type ]; then
             WORK_TYPE=$value
+          elif [ "$flag" = --size-hours ]; then
+            [[ "$value" =~ ^([0-9]+\.?[0-9]*|\.[0-9]+)$ ]] || fail "--size-hours needs a number of agent hours"
+            SIZE_HOURS=$value
           else
             REASON_FLAGS+=("$flag" "$value")
           fi
@@ -435,41 +451,129 @@ case "${1:-}" in
     ;;
 esac
 
-# With questions in the Plan a pause names what ends it, and is saved there too.
+# 0 when <id> waits for another task in this backlog (`blocked_by`) or the Plan (`needs`).
+hold_waits_for_task() {  # <task-id>
+  local show blocked_by
+  if show=$(fm_backlog_row_show "$DATA" "$1" 2>/dev/null); then
+    blocked_by=$(printf '%s\n' "$show" | sed -n 's/^  blocked_by: *//p' | head -1)
+    case "$blocked_by" in
+      ''|none|-|'"-"'|'""') ;;
+      *) return 0 ;;
+    esac
+  fi
+  if fm_plan_home_label "$FM_HOME" "$DATA" >/dev/null 2>&1 && fm_plan_show "$1" 2>/dev/null; then
+    jq -e '(.taskStatus.unmet_dependencies // 0) > 0' <<<"$FM_PLAN_JSON" >/dev/null 2>&1 && return 0
+  fi
+  return 1
+}
+
+# Validate `hold` before touching the Plan, so a hold tasks-axi would refuse
+# never lands in the Plan. With questions in the Plan, a pause also names what
+# ends it and is saved there first.
 PLAN_HOLD=()
-if [ "${ARGS[0]:-}" = hold ] && [ "$guard_help" = 0 ] && [ -n "$guard_id" ] \
-  && fm_quarterdeck_questions_in_plan "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"; then
-  case "${guard_kind:-parked}" in
-    parked|future|external)
-      hold_until='' hold_asked='' hold_next=''
-      kept_args=()
-      for arg in "${ARGS[@]}"; do
-        case "$hold_next:$arg" in
-          asked:*) hold_asked=$arg hold_next=''; continue ;;
-          until:*) hold_until=$arg hold_next='' ;;
-          :--asked) hold_next=asked; continue ;;
-          :--asked=*) hold_asked=${arg#*=}; continue ;;
-          :--until) hold_next=until ;;
-          :--until=*) hold_until=${arg#*=} ;;
-        esac
+if [ "${ARGS[0]:-}" = hold ] && [ "$guard_help" = 0 ]; then
+  hold_questions_plan=0
+  ! fm_quarterdeck_questions_in_plan "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" || hold_questions_plan=1
+  hold_id='' hold_reason='' hold_reason_given=0 hold_kind='' hold_until=''
+  hold_asked='' hold_asked_given=0 hold_next='' hold_after_dash=0
+  kept_args=(hold)
+  for arg in "${ARGS[@]:1}"; do
+    if [ -n "$hold_next" ]; then
+      case "$hold_next" in
+        --reason) hold_reason=$arg hold_reason_given=1; kept_args+=("$arg") ;;
+        --until) hold_until=$arg; kept_args+=("$arg") ;;
+        --kind) hold_kind=$arg; kept_args+=("$arg") ;;
+        --backend) kept_args+=("$arg") ;;
+        --asked) hold_asked=$arg hold_asked_given=1 ;;
+      esac
+      hold_next=''
+      continue
+    fi
+    if [ "$hold_after_dash" = 1 ]; then
+      if [ -z "$hold_id" ]; then
+        hold_id=$arg
         kept_args+=("$arg")
-      done
-      ARGS=("${kept_args[@]}")
-      if [ -z "$hold_until" ] && { [ -z "$hold_asked" ] || [ "$guard_kind" = external ]; }; then
-        hold_words=''
-        [ "$guard_kind" = external ] || hold_words=', or --asked "<their words>" when the captain asked for it'
-        fail "a hold needs what ends it: --until YYYY-MM-DD, the day the work is looked at again$hold_words; when it waits for another task, use: work-axi needs $guard_id <other task>"
+      else
+        fail "hold takes one task id; unexpected argument: $arg"
       fi
-      [ -z "$hold_until" ] || [[ "$hold_until" > "$(date +%Y-%m-%d)" ]] || fail "--until $hold_until has come already: give a later day"
-      PLAN_HOLD=(work-hold "$guard_id" "$guard_reason" --kind "${guard_kind:-parked}")
-      [ -z "$hold_until" ] || PLAN_HOLD+=(--until "$hold_until")
-      if [ -n "$hold_asked" ]; then
-        PLAN_HOLD+=(--asked "$hold_asked")
-      elif [ "${guard_kind:-parked}" = parked ]; then
-        PLAN_HOLD+=(--stopped-by-team)
-      fi
-      ;;
-  esac
+      continue
+    fi
+    case "$arg" in
+      --) hold_after_dash=1; kept_args+=("$arg") ;;
+      --reason|--until|--kind|--backend) hold_next=$arg; kept_args+=("$arg") ;;
+      --asked) hold_next=--asked ;;
+      --reason=*) hold_reason=${arg#*=} hold_reason_given=1; kept_args+=("$arg") ;;
+      --until=*) hold_until=${arg#*=}; kept_args+=("$arg") ;;
+      --kind=*) hold_kind=${arg#*=}; kept_args+=("$arg") ;;
+      --backend=*) kept_args+=("$arg") ;;
+      --asked=*) hold_asked=${arg#*=} hold_asked_given=1 ;;
+      --json) kept_args+=("$arg") ;;
+      -*) fail "unknown flag for hold: $arg" ;;
+      *)
+        if [ -z "$hold_id" ]; then
+          hold_id=$arg
+          kept_args+=("$arg")
+        else
+          fail "hold takes one task id; unexpected argument: $arg"
+        fi
+        ;;
+    esac
+  done
+  [ -z "$hold_next" ] || fail "$hold_next needs a value"
+  [ -n "$hold_id" ] || fail "hold needs a task id"
+  [ "$hold_reason_given" = 1 ] || fail "--reason <text> is required"
+  case "$hold_reason" in *[![:space:]]*) ;; *) fail "--reason requires a non-empty value" ;; esac
+  case "$hold_reason" in *$'\n'*|*$'\r'*) fail "--reason must be a single line" ;; esac
+  case "$hold_reason" in *'('*|*')'*) fail "--reason must not contain parentheses" ;; esac
+  if [ -n "$hold_kind" ]; then
+    case "$hold_kind" in
+      captain|external|load|parked|future) ;;
+      *) fail "--kind must be one of captain, external, load, parked, future" ;;
+    esac
+  fi
+  if [ -n "$hold_until" ]; then
+    [[ "$hold_until" =~ ^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$ ]] || fail "--until must be YYYY-MM-DD"
+  fi
+  if [ "$hold_asked_given" = 1 ]; then
+    [ "$hold_questions_plan" = 1 ] || fail "unknown flag for hold: --asked"
+    case "$hold_asked" in *[![:space:]]*) ;; *) fail "--asked needs the captain's own words" ;; esac
+    case "${hold_kind:-parked}" in
+      parked|future) ;;
+      external)
+        fail "an external hold does not take --asked: pass --until YYYY-MM-DD, or name the task it waits for (tasks-axi block $hold_id --by <other task>, or work-axi needs $hold_id <other task>)"
+        ;;
+      *) fail "--asked is only for parked or future holds" ;;
+    esac
+  fi
+  ARGS=("${kept_args[@]}")
+  if [ "$hold_kind" = external ] && [ -z "$hold_until" ]; then
+    if ! hold_waits_for_task "$hold_id"; then
+      fail "an external hold needs what ends it: pass --until YYYY-MM-DD, or name the task it waits for (tasks-axi block $hold_id --by <other task>, or work-axi needs $hold_id <other task>)"
+    fi
+  fi
+  if [ "$hold_questions_plan" = 1 ] && [ "${FM_BACKLOG_ROW_RESULT:-}" != not_found ] && [ "${guard_state:-}" != "done" ]; then
+    case "${hold_kind:-parked}" in
+      parked|future)
+        if [ -z "$hold_until" ] && [ -z "$hold_asked" ]; then
+          fail "a hold needs what ends it: --until YYYY-MM-DD, the day the work is looked at again, or --asked \"<their words>\" when the captain asked for it; when it waits for another task, use: work-axi needs $hold_id <other task>"
+        fi
+        [ -z "$hold_until" ] || [[ "$hold_until" > "$(date +%Y-%m-%d)" ]] || fail "--until $hold_until has come already: give a later day"
+        PLAN_HOLD=(work-hold "$hold_id" "$hold_reason" --kind "${hold_kind:-parked}")
+        [ -z "$hold_until" ] || PLAN_HOLD+=(--until "$hold_until")
+        if [ -n "$hold_asked" ]; then
+          PLAN_HOLD+=(--asked "$hold_asked")
+        elif [ "${hold_kind:-parked}" = parked ]; then
+          PLAN_HOLD+=(--stopped-by-team)
+        fi
+        ;;
+      external)
+        if [ -n "$hold_until" ]; then
+          [[ "$hold_until" > "$(date +%Y-%m-%d)" ]] || fail "--until $hold_until has come already: give a later day"
+          PLAN_HOLD=(work-hold "$hold_id" "$hold_reason" --kind external --until "$hold_until")
+        fi
+        ;;
+    esac
+  fi
 fi
 
 if [ -n "$FM_BACKLOG_AXI_FILE" ]; then
@@ -590,15 +694,22 @@ fi
 [ -n "$PLAN_LABEL" ] || change_backlog
 
 # The id is the first positional after `add`, wherever the flags sit; --mint has none.
-ID='' MINT=0 value_next=0
+ID='' MINT=0 KIND='' REPO='' value_next=0
 for arg in "${ARGS[@]:1}"; do
-  if [ "$value_next" = 1 ]; then
+  case "$value_next" in
+    0) ;;
+    --kind) KIND=$arg ;;
+    --repo) REPO=$arg ;;
+  esac
+  if [ "$value_next" != 0 ]; then
     value_next=0
     continue
   fi
   case "$arg" in
     --mint) MINT=1 ;;
-    --kind|--repo|--body|--body-file|--blocked-by|--pr|--report|--priority|--prefix) value_next=1 ;;
+    --kind=*) KIND=${arg#*=} ;;
+    --repo=*) REPO=${arg#*=} ;;
+    --kind|--repo|--body|--body-file|--blocked-by|--pr|--report|--priority|--prefix) value_next=$arg ;;
     -*) ;;
     *) [ -n "$ID" ] || ID=$arg ;;
   esac
@@ -617,7 +728,7 @@ if [ "$PARENT_FLAGS" = 0 ]; then
   fail "a new task names its epic: $THREE_CHOICES"
 fi
 
-[ "${#REASON_FLAGS[@]}" -le 2 ] || fail "give one reason only: --asked, --piece-of, --bug or --urgent"
+[ "${#REASON_FLAGS[@]}" -le 2 ] || fail "give one reason only: --asked, --right-away, --piece-of, --bug or --urgent"
 PLAN_FLAGS=()
 if [ "${#REASON_FLAGS[@]}" -eq 2 ]; then
   case "${REASON_FLAGS[0]}" in
@@ -634,6 +745,7 @@ if [ "${#REASON_FLAGS[@]}" -eq 2 ]; then
   PLAN_FLAGS+=("${REASON_FLAGS[@]}")
 fi
 [ -z "$WORK_TYPE" ] || PLAN_FLAGS+=(--type "$WORK_TYPE")
+[ -z "$SIZE_HOURS" ] || PLAN_FLAGS+=(--size-hours "$SIZE_HOURS")
 
 # 1 when the Plan item in FM_PLAN_JSON is closed or its approval is not one of
 # <basis>, so the Plan would take a new task under it only as an idea.
@@ -676,7 +788,28 @@ if [ "${#REASON_FLAGS[@]}" -eq 0 ] && [ "$files_idea" = 1 ]; then
     fm_plan_show "$ID" || plan_rc=$?
   fi
   [ "$plan_rc" != 1 ] ||
-    fail "this files an idea, which the Plan does not take as a new task: place it under an approved, open epic with --epic <key>, or pass one of --asked, --piece-of, --type bug --bug, or --urgent"
+    fail "this files an idea, which the Plan does not take as a new task: place it under an approved, open epic with --epic <key>, or pass one of --asked, --right-away, --piece-of, --type bug --bug, or --urgent"
+fi
+
+# Set PLAN_PROJECT for the repository <repo>. Returns 1 when the Plan has none.
+# A Plan that cannot be read leaves the name as it is: the write below then
+# fails and prints how to finish.
+plan_project() {  # <repo>
+  local project_rc=0
+  PLAN_PROJECT=
+  [ -n "$1" ] || return 0
+  fm_plan_project_of "${FM_PROJECTS_OVERRIDE:-$FM_HOME/projects}" "$1" || project_rc=$?
+  PLAN_PROJECT=$FM_PLAN_PROJECT
+  [ "$project_rc" != 2 ] || PLAN_PROJECT=$1
+  [ "$project_rc" != 1 ]
+}
+no_project="the Plan has no project for the repository"
+project_help="list them with work-axi project list, or add it with work-axi project set <name> --origin <owner/repo>"
+
+if { [ -z "$REPO" ] || ! plan_project "$REPO"; } && [ "${WORK_TYPE:-feature}" = feature ] && [ "$KIND" != scout ] \
+  && { [ "$MINT" = 1 ] || ! fm_plan_show "$ID"; } && fm_plan_has_rules; then
+  [ -n "$REPO" ] || fail "this feature names no repository, so nobody could tell which documents or size it needs; name it with --repo <name>"
+  fail "$no_project $REPO, so nobody could tell which documents or size this feature needs; $project_help"
 fi
 
 out=$(tasks-axi "${ARGS[@]}")
@@ -706,9 +839,11 @@ if [ -z "$id" ]; then
   printf 'fm-tasks-axi: the row is added, but its id could not be read, so the Plan was not written; move it with work-axi move <id> --parent <epic>\n' >&2
   exit 1
 fi
-if fm_plan_record "$PLAN_LABEL" "$id" "$title" "$kind" "$repo" "${place[@]}" ${PLAN_FLAGS[@]+"${PLAN_FLAGS[@]}"}; then
+plan_project "$repo" \
+  || printf 'fm-tasks-axi: %s %s, so %s has no project there; %s\n' "$no_project" "$repo" "$id" "$project_help" >&2
+if fm_plan_record "$PLAN_LABEL" "$id" "$title" "$kind" "$PLAN_PROJECT" "${place[@]}" ${PLAN_FLAGS[@]+"${PLAN_FLAGS[@]}"}; then
   if [ "${FM_PLAN_HELD_BACK:-0}" = 1 ]; then
-    printf 'fm-tasks-axi: the Plan holds %s back because no reason was given; to let it in, pass --asked, --piece-of, --type bug --bug, or --urgent\n' "$id" >&2
+    printf 'fm-tasks-axi: the Plan holds %s back because no reason was given; to let it in, pass --asked, --right-away, --piece-of, --type bug --bug, or --urgent\n' "$id" >&2
   fi
   exit 0
 fi

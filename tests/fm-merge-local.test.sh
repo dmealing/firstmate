@@ -445,7 +445,30 @@ test_flagged_change_digest_pauses_yolo_landing() {
   pass 'a flagged change digest pauses a yolo local landing until the captain says to merge'
 }
 
-fm_test_run test_flagged_change_digest_pauses_yolo_landing test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_does_not_change_approval \
+# Test 2 of the plan "documents before work": a no from the Plan, on a local landing.
+test_plan_refusal_stops_the_landing() {
+  local out rc=0
+  make_case plan-refused
+  record_done || fail 'Plan fixture done was not accepted'
+  mkdir -p "$CASE/qd" "$CASE/fakebin"
+  printf '{"fleetHomes": ["Main=%s"]}\n' "$HOME_DIR" > "$CASE/qd/config.json"
+  : > "$CASE/work.sqlite"
+  printf '#!/usr/bin/env bash\n[ "$*" = "may-merge local-task --json" ] && cat "%s/answer"\n' "$CASE" > "$CASE/fakebin/work-axi"
+  chmod +x "$CASE/fakebin/work-axi"
+  printf '{"known":true,"may_merge":false,"reason":"FM-4 may not be merged: its documents are not approved."}\n' > "$CASE/answer"
+  local -x QUARTERDECK_HOME="$CASE/qd" WORK_DB_PATH="$CASE/work.sqlite" PATH="$CASE/fakebin:$PATH"
+  assert_refused
+  out=$(land local-task --captain-merge 2>&1) || rc=$?
+  [ "$rc" -eq 1 ] || fail "--captain-merge must not pass the Plan (exit $rc): $out"
+  assert_contains "$out" 'FM-4 may not be merged: its documents are not approved.' 'the refusal does not give the reason'
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$BASE" ] || fail 'a refused landing moved main'
+  printf '{"known":true,"may_merge":true,"reason":""}\n' > "$CASE/answer"
+  out=$(land 2>&1) || fail "the Plan's yes should land: $out"
+  [ "$(git -C "$PROJ" rev-parse HEAD)" = "$X" ] || fail 'the landing did not land X'
+  pass 'a no from the Plan stops the local landing, and a yes lands it'
+}
+
+fm_test_run test_plan_refusal_stops_the_landing test_flagged_change_digest_pauses_yolo_landing test_two_tasks_cannot_undo_a_same_tree_landing test_branch_advance_does_not_change_approval \
   test_missing_and_malformed_head_refuse test_change_after_hold_check_refuses \
   test_diverged_default_refuses test_change_during_approval_check_refuses \
   test_snapshot_cannot_pin_a_replacement_task test_done_recording_preserves_caller_locks \

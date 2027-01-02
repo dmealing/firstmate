@@ -510,12 +510,12 @@ test_add_names_its_plan_parent() {
     # The background copy is a separate case; here only the add itself writes.
     mkdir -p "$dir/plainbin"
     # shellcheck disable=SC2016 # the stub expands $1 and $@ when it runs, not here
-    printf '#!/usr/bin/env bash\n[ "$1" != import ] || exit 0\nexec %q "$@"\n' \
-      "$(command -v work-axi)" > "$dir/plainbin/work-axi"
+    printf '#!/usr/bin/env bash\n[ "$1" != import ] || exit 0\nif [ "$1 $2 $3" = "project show alpha" ] && [ -e %q ]; then %q "$@" | jq ".document_rules = [{}]"; exit; fi\nexec %q "$@"\n' \
+      "$dir/ruled" "$(command -v work-axi)" "$(command -v work-axi)" > "$dir/plainbin/work-axi"
     chmod +x "$dir/plainbin/work-axi"
     PATH="$dir/plainbin:$PATH"
     work-axi home add t --role first_mate >/dev/null
-    work-axi project set alpha >/dev/null
+    work-axi project set alpha --origin acme/alpha-web >/dev/null
     work-axi add initiative ini --name Ini --home t --asked "test fixture" >/dev/null
     work-axi add epic ep --parent ini --name Ep --home t >/dev/null
     parent_of() { work-axi show "$1" --json | jq -r .parent.key; }
@@ -544,6 +544,34 @@ test_add_names_its_plan_parent() {
     out=$(wrapper_from_code "$dir" add t13 "stranger" --epic ep --repo not-in-plan --asked "test fixture" 2>&1) \
       || fail "a repository the Plan does not know failed the add: $out"
     assert_equals none "$(project_of t13)" "an unknown repository became a project"
+    assert_contains "$out" "the Plan has no project for the repository not-in-plan" "an unknown repository was dropped in silence"
+    # The project is found by its repository: its name alone, or the origin of this home's clone.
+    wrapper_from_code "$dir" add t20 "by repository" --epic ep --repo alpha-web --size-hours 1.5 --asked "test fixture" >/dev/null \
+      || fail "an add under the repository's own name failed"
+    assert_equals alpha "$(project_of t20)" "the repository's own name did not find the project"
+    assert_equals 1.5 "$(work-axi show t20 --json | jq -r .item.size_hours)" "--size-hours did not reach the Plan"
+    git init -q "$dir/home/projects/local-name"
+    git -C "$dir/home/projects/local-name" remote add origin https://github.com/acme/alpha-web.git
+    wrapper_from_code "$dir" add t21 "by clone" --epic ep --repo local-name --asked "test fixture" >/dev/null \
+      || fail "an add under the clone's name failed"
+    assert_equals alpha "$(project_of t21)" "the origin of the clone did not find the project"
+    # Once a project has rules, a new feature is not filed under an unknown one.
+    : > "$dir/ruled"
+    rc=0
+    out=$(wrapper_from_code "$dir" add t22 "stranger" --epic ep --repo not-in-plan --asked "test fixture" 2>&1) || rc=$?
+    assert_equals 2 "$rc" "a feature under an unknown repository was filed: $out"
+    assert_contains "$out" "work-axi project list" "the refusal does not say how to go on: $out"
+    ! grep -q t22 "$dir/home/data/backlog.md" || fail "a refused feature wrote a row"
+    rc=0
+    out=$(wrapper_from_code "$dir" add t24 "nameless" --epic ep --asked "test fixture" 2>&1) || rc=$?
+    assert_equals 2 "$rc" "a feature that names no repository was filed: $out"
+    assert_contains "$out" "name it with --repo" "the refusal does not say how to go on: $out"
+    ! grep -q t24 "$dir/home/data/backlog.md" || fail "a refused nameless feature wrote a row"
+    wrapper_from_code "$dir" add t22 "stranger" --epic ep --repo not-in-plan --bug "it breaks" >/dev/null 2>&1 \
+      || fail "a bug fix under an unknown repository was refused"
+    wrapper_from_code "$dir" add t23 "look" --epic ep --repo=not-in-plan --kind=scout --asked "test fixture" >/dev/null 2>&1 \
+      || fail "research under an unknown repository was refused"
+    rm "$dir/ruled"
     assert_equals ep "$(parent_of t13)" "an unknown repository lost the task's place"
     assert_equals ep "$(parent_of t2)" "a task --epic did not share its epic"
     wrapper_from_code "$dir" add t3 "new area" --new-epic "New Area" --initiative ini --asked "test fixture" >/dev/null \
@@ -588,7 +616,8 @@ test_add_names_its_plan_parent() {
     assert_contains "$out" "--asked" "the --unsorted refusal must name --asked"
     for refused in 'add --kind ship t10 late-id --unsorted why' 'add t11 question --kind captain --unsorted why' \
       'add title --mint --unsorted why' 'add t12 waiting --new-epic Fresh --initiative waiting' \
-      'add t14 sized --epic ep --size huge'; do
+      'add t14 sized --epic ep --size huge' \
+      'add t14 sized --epic ep --asked words --size-hours huge'; do
       rc=0
       # shellcheck disable=SC2086 # Split the case into words.
       wrapper_from_code "$dir" $refused >/dev/null 2>&1 || rc=$?
@@ -897,6 +926,38 @@ SH
     err=$(PATH="$dir/stub-held:$PATH" wrapper_from_code "$dir" add stub-held "flagged but held" --epic ep --asked "words" 2>&1 >/dev/null) \
       || fail "stub-held add failed: $err"
     assert_contains "$err" "holds stub-held back" "did not report held back when work-axi returned suggested: $err"
+
+    # 9. --right-away is documented in --help, forwarded to work-axi add, kept
+    #    out of tasks-axi, and shows work-axi's refusal when unsupported.
+    help_out=$(wrapper_from_code "$dir" --help)
+    assert_contains "$help_out" "--right-away" "--help did not document --right-away"
+    real_wa=$(command -v work-axi)
+    mkdir -p "$dir/stub-ra-ok" "$dir/stub-ra-old"
+    cat > "$dir/stub-ra-ok/work-axi" <<SH
+#!/usr/bin/env bash
+case "\${1:-}" in
+  add) printf '%s\n' "\$*" > "$dir/ra-args.txt"; printf '{"created":true,"item":{"key":"ra-ok"}}\n'; exit 0 ;;
+  *) exec "$real_wa" "\$@" ;;
+esac
+SH
+    cat > "$dir/stub-ra-old/work-axi" <<SH
+#!/usr/bin/env bash
+case "\${1:-}" in
+  add) printf 'error: unknown flag --right-away\n'; exit 2 ;;
+  *) exec "$real_wa" "\$@" ;;
+esac
+SH
+    chmod +x "$dir/stub-ra-ok/work-axi" "$dir/stub-ra-old/work-axi"
+    err=$(PATH="$dir/stub-ra-ok:$PATH" wrapper_from_code "$dir" add ra-ok "fix right away" --epic ep --right-away "fix this right now" 2>&1 >/dev/null) \
+      || fail "--right-away add failed against accepting work-axi: $err"
+    assert_contains "$(cat "$dir/ra-args.txt")" "--right-away fix this right now" "--right-away was not forwarded to work-axi add"
+    rc=0; err=$(PATH="$dir/stub-ra-old:$PATH" wrapper_from_code "$dir" add ra-old "old cli" --epic ep --right-away "fix this right now" 2>&1 >/dev/null) || rc=$?
+    assert_equals 1 "$rc" "--right-away refusal from work-axi must exit 1"
+    assert_contains "$err" "unknown flag --right-away" "work-axi refusal for --right-away was hidden: $err"
+    rc=0; wrapper_from_code "$dir" add ra-two "two reasons" --epic ep --asked "words" --right-away "now" >/dev/null 2>&1 || rc=$?
+    assert_equals 2 "$rc" "must refuse combining --asked and --right-away"
+    rc=0; wrapper_from_code "$dir" add ra-blank "blank reason" --epic ep --right-away "   " >/dev/null 2>&1 || rc=$?
+    assert_equals 2 "$rc" "must refuse blank --right-away"
   ) || exit 1
 
   # Non-Plan homes strip the new reason and type flags cleanly.
@@ -904,6 +965,8 @@ SH
     || fail "add with --type/--bug without a Plan store failed"
   WORK_DB_PATH="$dir/absent.sqlite" wrapper_from_code "$dir" add non-plan-2 "plain piece" --epic ep --piece-of non-plan-1 >/dev/null \
     || fail "add with --piece-of without a Plan store failed"
+  WORK_DB_PATH="$dir/absent.sqlite" wrapper_from_code "$dir" add non-plan-3 "plain right away" --epic ep --right-away "fix now" >/dev/null \
+    || fail "add with --right-away without a Plan store failed"
   pass "add passes each Plan reason and reports when the Plan holds a task back"
 }
 
@@ -1332,6 +1395,9 @@ db.commit()' "$WORK_DB_PATH" || fail "could not write the older capacity hold on
     assert_contains "$out" "count: 0" "all-held ready did not report count: 0: $out"
     assert_contains "$out" "ready: 0 unblocked queued tasks" "all-held ready did not print empty ready line: $out"
     assert_not_contains "$out" "r-plain" "all-held ready leaked a held task: $out"
+
+    wrapper_from_code "$dir" hold r-dep-only --kind external --reason "waiting on r-plain" >/dev/null \
+      || fail "an external hold on a task the Plan says needs another was refused"
   ) || exit 1
   pass "fm-tasks-axi.sh ready leaves out Plan-held tasks (including shadowed holds), keeps capacity-only/unheld waits, restores on lift, and falls back with a warning when the Plan cannot be read"
 }

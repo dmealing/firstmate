@@ -2915,6 +2915,12 @@ A missing, older, or failed Plan check, or one the Plan cannot answer (including
 A ship or scout relaunch (`bin/fm-control.sh relaunch` before touching the running worker, and direct `bin/fm-spawn.sh --relaunch`) also asks the Plan and is deferred with exit 75 when the job is below the line in the Plan, while Plan holds and other non-line reasons never block a relaunch and second mates never ask.
 [`bin/fm-plan-start-lib.sh`](../bin/fm-plan-start-lib.sh) owns the exact check and its record.
 
+`bin/fm-pr-merge.sh` and `bin/fm-merge-local.sh` ask the Plan too, before the merge, because a feature in a project with document rules is not merged without the documents it needs.
+A no stops the merge with the Plan's reason, and `--captain-merge` does not pass it.
+Unlike a start, a merge also stops when a Plan that should answer gives no readable answer, because a merge can be live at once.
+Without a Plan, or for a task the Plan does not hold, the merge goes on as before.
+[`bin/fm-plan-merge-lib.sh`](../bin/fm-plan-merge-lib.sh) owns the exact check and its record.
+
 In a home the Plan lists, every ship or scout launch also shows the worker its task's numbered Plan checks, and finishing the task passes the worker's answers back, except for a task discarded, declined, or superseded.
 A check left open keeps the task open in the Plan and sends one notice naming it, and never stops cleanup.
 [`bin/fm-plan-checks-lib.sh`](../bin/fm-plan-checks-lib.sh) owns the answer file, the finishing paths, and what an older or missing Plan tool changes.
