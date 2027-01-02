@@ -1054,11 +1054,11 @@ test_real_plan_closes_an_answered_question() {
     in_plan "$home" captain answer "$id" --decision-file "$(answer_file "$home" south)" --source chat >/dev/null \
       || fail "answering $id again failed"
   done
-  # A refresh copies it between the answer's look at the Plan and its add.
+  # A refresh copies it between the answer's look at the Plan and its own copy.
   in_plan "$home" run_list_command add q-race "Which tunnel?" --kind captain --repo sample --epic e >/dev/null || fail "no q-race"
   ask_on "$home" q-race >/dev/null || fail "asking q-race failed"
   # shellcheck disable=SC2016 # the stub expands its own arguments
-  printf '#!/usr/bin/env bash\n[ "$1 $2" != "add task" ] || "%s" import "%s" --home Test --no-ledger >/dev/null\nexec "%s" "$@"\n' \
+  printf '#!/usr/bin/env bash\n[ "$1" != import ] || "%s" import "%s" --home Test --no-ledger >/dev/null\nexec "%s" "$@"\n' \
     "$real" "$home" "$real" > "$home/fakebin/work-axi"
   in_plan "$home" captain answer q-race --decision-file "$(answer_file "$home" south)" --source chat >/dev/null \
     || fail "answering q-race failed"
@@ -1102,6 +1102,71 @@ test_real_plan_closes_an_answered_question() {
   assert_equals "unsorted-test research accepted" "$(row q-bare)" "an answered question with no place did not close"
   assert_equals "e feature merged" "$(row feat)" "a feature with no documents was let through"
   pass "a question filed and answered closes in the Plan under its epic, and a feature still needs its documents"
+}
+
+# An approved task with no description or done-when line makes Quarterdeck tell
+# the team to write it up, so an answered question is never one, at any moment.
+test_real_plan_never_asks_to_write_up_an_answer() {
+  local home real id step place
+  real=$REAL_WORK_AXI
+  [ -n "$real" ] || { pass "skip: the real Plan write-up test needs work-axi"; return 0; }
+  home=$(plan_home real-question-write-up)
+  rm -f "$home/work.sqlite"
+  real() { WORK_DB_PATH="$home/work.sqlite" QUARTERDECK_HOME="$home/ledger" "$real" "$@"; }
+  # Every write the tools make, followed by a look at each question in the Plan.
+  cat > "$home/fakebin/work-axi" <<SH
+#!/usr/bin/env bash
+[ ! -e "$home/plan-cut" ] || [ "\$1" != "\$(cat "$home/plan-cut")" ] || { echo "cut off" >&2; exit 1; }
+"$real" "\$@"
+rc=\$?
+case "\$1" in show|home|check) exit "\$rc" ;; esac
+for id in q-placed q-bare q-import q-edit; do
+  "$real" show "\$id" --json 2>/dev/null | jq -r --arg after "\$1" '
+    select(.item.closed_as == null and .item.stage == "planned" and .taskStatus.groomed == 0
+      and .item.approval_basis != null and .item.approval_basis != "question")
+    | "\(.item.key) after \(\$after)"' >> "$home/write-ups"
+  echo "\$1" >> "$home/looks"
+done
+exit "\$rc"
+SH
+  real home add Test --role first_mate --records-path "$home" >/dev/null || fail "no scratch Plan"
+  real add initiative i --name I --home Test --asked "test fixture" >/dev/null || fail "no initiative"
+  real add epic e --parent i --name E --home Test --asked "test fixture" >/dev/null || fail "no epic"
+  refresh() { WORK_DB_PATH="$home/work.sqlite" QUARTERDECK_HOME="$home/ledger" "$home/fakebin/work-axi" import "$home" --home Test --no-ledger; }
+  answer() {  # <id>
+    in_plan "$home" captain answer "$1" --decision-file "$(answer_file "$home" south)" --source chat >/dev/null 2>&1 \
+      || fail "answering $1 failed"
+  }
+  for id in q-placed q-bare q-import q-edit; do
+    place=()
+    [ "$id" != q-placed ] || place=(--epic e)
+    in_plan "$home" run_list_command add "$id" "Which route for $id?" --kind captain --repo sample ${place[@]+"${place[@]}"} >/dev/null \
+      || fail "no $id"
+    ask_on "$home" "$id" >/dev/null || fail "asking $id failed"
+    # The refresh after the ask may copy the placed one; the Plan holds back the others.
+    [ "$id" = q-placed ] || ! real show "$id" --json >/dev/null 2>&1 || fail "the Plan already knew $id"
+  done
+  answer q-placed
+  answer q-bare
+  # Cut off at each of the two writes to the Plan.
+  for step in import edit; do
+    printf '%s' "$step" > "$home/plan-cut"
+    answer "q-$step"
+    rm -f "$home/plan-cut"
+  done
+  # The same answer again, and a refresh before and after it.
+  for id in q-placed q-bare q-import q-edit; do
+    refresh >/dev/null || fail "the copy failed"
+    answer "$id"
+  done
+  refresh >/dev/null || fail "the copy failed"
+  [ -s "$home/looks" ] || fail "no write to the Plan was looked at"
+  [ ! -s "$home/write-ups" ] || fail "an answered question waited to be written up: $(tr '\n' ';' < "$home/write-ups")"
+  for id in q-placed q-bare q-import q-edit; do
+    assert_equals "research accepted" "$(real show "$id" --json | jq -r '[.item.work_type, .item.stage] | join(" ")')" \
+      "$id did not close in the Plan"
+  done
+  pass "no write an answer makes leaves its question in the Plan as work to write up, repeated or cut off"
 }
 
 test_real_plan_answer_never_approves_a_design() {
@@ -1270,6 +1335,7 @@ test_sync_refusal_lifts_hold_and_wakes_main_while_exit1_keeps_hold
 test_list_refused_hold_leaves_plan_and_list_unchanged
 test_external_hold_without_until_or_dependency_is_refused
 test_real_plan_closes_an_answered_question
+test_real_plan_never_asks_to_write_up_an_answer
 test_real_plan_answer_never_approves_a_design
 test_answered_review_card_prompts_when_still_at_review
 require_no_writes_outside_quarterdeck_home

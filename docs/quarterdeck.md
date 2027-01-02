@@ -151,7 +151,7 @@ Without the line nothing in this section happens, and a home without Quarterdeck
   The Plan takes no pause on finished work: the command fails and names what to record instead, and nothing is kept to try again.
 - Settling a question leaves the work it sits on open, under a hold of seven days, so nothing starts or closes until firstmate acts, and work nobody acted on is ready again by itself.
   Only a row that is itself the question (`--kind captain`), or that finished cleanup kept for the question alone, closes.
-  The Plan's task for a row that is itself the question becomes research that is done once accepted, so it closes with its answer and asks for no documents; `bin/fm-tasks-axi.sh done` does the same for such a row that was released or never held.
+  The Plan's task for a row that is itself the question becomes research that is done once accepted, so it closes with its answer and asks for no documents; a question the Plan does not know yet is copied there only once its row is closed, so it is never approved work to write up; `bin/fm-tasks-axi.sh done` does the same for such a row that was released or never held.
   Backlog, Do it now, Next and `answer --release` are the captain's word to go on, so they still free the work.
   Who may answer or close a question does not change.
 - The hold on the backlog row is still written, as the printout of the question, and the Plan refresh makes no second question from it.

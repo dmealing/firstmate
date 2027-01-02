@@ -247,32 +247,28 @@ fm_plan_record() {  # <label> <id> <title> <kind> <project> <place-flag> <value>
   return 1
 }
 
-# Make the Plan's task for the captain question <id>, which is about to close,
+# Make the Plan's task for the captain question <id>, whose row has just closed,
 # one that ends with its answer: research that is done once accepted. Otherwise
-# the Plan copies the closed row as a feature, which stays at `merged` for ever
-# because it has no approved documents. A question the Plan does not know yet is
-# added in <epic> (else as unsorted) on the captain's <answer>; with no answer,
-# as when a supervisor closes it, it stays out of the Plan. Returns 1 with the
-# reason in FM_PLAN_JSON when the Plan did not take it.
-fm_plan_question_closes() {  # <label> <id> <title> <epic> <answer>
-  local label=$1 id=$2 rc=0 revision out added=0
-  local -a place=(--unsorted 'a question for the captain that names no epic') ends=(--type research --done-when accepted)
-  [ -z "$4" ] || place=(--parent "$4")
+# it stays a feature at `merged` for ever, because it has no approved documents.
+# A question the Plan does not know yet comes in by the copy of its closed row,
+# never by `work-axi add`, which would make it approved work still to be written
+# up. The copy leaves out one with no captain's answer. <import-flag>s are
+# work-axi's. Returns 1 with the reason in FM_PLAN_JSON when the Plan did not
+# take it.
+fm_plan_question_closes() {  # <label> <id> <home> [<import-flag>...]
+  local label=$1 id=$2 home=$3 rc=0 revision
+  shift 3
   fm_plan_show "$id" || rc=$?
   if [ "$rc" = 1 ]; then
-    [ -n "$5" ] || return 0
-    # One word alone is read as the id of a card.
-    out=$(fm_run_timed 10 work-axi add task "$id" --name "${3:0:120}" --home "$label" --by firstmate \
-      "${place[@]}" "${ends[@]}" --asked "The captain answered: ${5:0:500}" --json 2>&1) || added=$?
-    # A Plan refresh may have added it first, as a feature.
+    FM_PLAN_JSON=$(fm_run_timed 30 work-axi import "$home" --home "$label" "$@" --json 2>&1) || return 1
     rc=0
     fm_plan_show "$id" || rc=$?
-    [ "$rc" = 0 ] || [ "$added" = 0 ] || FM_PLAN_JSON=$out
+    [ "$rc" != 1 ] || return 0
   fi
   [ "$rc" = 0 ] || return 1
   revision=$(jq -r --arg home "$label" 'select(.item.level == "task" and .home.name == $home)
     | .item | select(.work_type != "research" or .done_when != "accepted") | .revision' <<<"$FM_PLAN_JSON") || return 1
   [ -n "$revision" ] || return 0
-  FM_PLAN_JSON=$(fm_run_timed 10 work-axi edit "$id" --revision "$revision" "${ends[@]}" --no-approval \
+  FM_PLAN_JSON=$(fm_run_timed 10 work-axi edit "$id" --revision "$revision" --type research --done-when accepted --no-approval \
     --reason 'a question for the captain' --by firstmate --json 2>&1)
 }
