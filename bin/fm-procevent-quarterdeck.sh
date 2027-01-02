@@ -181,9 +181,8 @@
 #            need a model; a capture mixing quiet and non-quiet presses also
 #            starts a model. That capture queues one wake (deduplicated per
 #            press and queued row).
-#            While this home's session is closed on purpose, that same queued
-#            wake is what starts it again, through the trigger in
-#            bin/fm-idle-exit.sh, with the captain's words in its queue. There a
+#            While this home's session is closed on purpose, queueing that wake
+#            also starts it again at once (fm_parent_channel_wake_session), with the captain's words in its queue. There a
 #            Backlog, Drop, Already done, structured Done, or "Not sure I ever
 #            want this" with no typed words queues one too, because a closed
 #            home has nobody to act on what it changed. A Snooze and a notice's
@@ -1024,8 +1023,8 @@ press_reopen_pair_applied() {  # <item-json>
 }
 
 # Mark that this capture needs a model wake, unless this exact press and outcome
-# state was already announced. In a closed home the queued wake is also what
-# starts its session (bin/fm-idle-exit.sh).
+# state was already announced. In a closed home that wake also starts its
+# session.
 mark_needs_wake() {  # <item-json> <applied|not-applied>
   local h mark
   h=$(press_hash "$1")
@@ -1062,6 +1061,7 @@ publish_capture_wake() {  # <source-id> <sequence> <result-file>
   ' "$FM_WAKE_QUEUE" 2>/dev/null \
     || fm_wake_append_locked check "$key" "$payload"; then
     fm_lock_release "$FM_WAKE_QUEUE_LOCK"
+    fm_parent_channel_wake_session "$FM_HOME" "the captain answered on Quarterdeck"
     return 0
   fi
   fm_lock_release "$FM_WAKE_QUEUE_LOCK"

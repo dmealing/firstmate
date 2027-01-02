@@ -277,7 +277,7 @@ Typed words with any press (including unmarked "done"), an offered option, Do it
 
 While a second mate sits idle, and after its session stops because it is idle, the main home's watcher keeps that home's listener running ([Idle session exit](configuration.md#idle-session-exit-configidle-exit)).
 An answer is applied to the second mate's own records at once, and its wake is queued in that home with the captain's words.
-The main home's next check starts the session on that queued wake, as it does for a note or a Plan button sent to that home.
+Queueing that wake asks the main home to start the session right away, as does a note or a Plan button sent to that home; when that start is refused or fails, the main home's next check starts it.
 This holds for every answer, comment, re-check, Overrule and Drop, also for the presses that start no model in an open home, because a stopped session has nobody to act on what they changed.
 Only a Later snooze, and Already done on a notice with no typed words, leave the session stopped.
 Each answer is applied and handed over once, including when the session comes back.

@@ -980,6 +980,12 @@ EOF
     fi
   fi
   fm_procevent_source_lock_release "$id"
+  # An answer the adapter could not apply still starts a stopped home.
+  # shellcheck source=bin/fm-parent-channel-lib.sh
+  if [ "$status" -eq 0 ] && [ "$adapter" = quarterdeck ]; then
+    ( . "$SCRIPT_DIR/fm-parent-channel-lib.sh" \
+      && fm_parent_channel_wake_session "$FM_HOME" "the captain answered on Quarterdeck" ) || true
+  fi
   return "$status"
 }
 

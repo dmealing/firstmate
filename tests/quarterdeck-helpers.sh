@@ -683,36 +683,48 @@ close_home() {  # <home>: prints the main home
   printf '%s\n' "$main"
 }
 
+# The stand-in lifecycle command logs what it was asked in the home that asked.
+# It fails, as a relaunch can, while that home holds control.fail.
+CONTROL_STUB="$TMP_ROOT/control-bin/fm-control.sh"
+mkdir -p "$TMP_ROOT/control-bin"
+cat > "$CONTROL_STUB" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_HOME/control.log"
+[ ! -e "$FM_HOME/control.fail" ]
+SH
+chmod +x "$CONTROL_STUB"
+export FM_IDLE_EXIT_CONTROL_BIN="$CONTROL_STUB" FM_IDLE_EXIT_INLINE=1
+
 # comment_on <home> <key> <words> [<time>]: a question or a comment, sent from
 # the page's comment box, which leaves the card open.
 comment_on() {
   FAKE_QUARTERDECK_NOW="${4:-}" page_cli "$1" answer "$2" "$3" --keep-open
 }
 
-# One tick of the main home's watcher over the closed mate <home>, with stand-ins
-# for the terminal program and the lifecycle command. Prints what was asked of
+# One tick of the main home's watcher over the closed mate <home>, with a stand-in
+# for the terminal program. Prints what was asked of
 # that command, so nothing printed means the session stays closed.
 main_home_tick() {  # <main> <home>
   local main=$1 home=$2 bin=$1/tickbin
   mkdir -p "$bin"
   printf '#!/usr/bin/env bash\nexit 1\n' > "$bin/tmux"
-  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\n' "$main/control.log" > "$bin/fm-control.sh"
-  chmod +x "$bin/tmux" "$bin/fm-control.sh"
+  chmod +x "$bin/tmux"
   : > "$main/control.log"
   printf 'window=fm:fm-mate\nkind=secondmate\nharness=claude\nworktree=%s\nhome=%s\n' "$home" "$home" > "$main/state/mate.meta"
   PATH="$bin:$PATH" TMUX='' FM_BACKEND=tmux FM_HOME="$main" FM_STATE_OVERRIDE="$main/state" FM_CONFIG_OVERRIDE="$main/config" \
-    FM_IDLE_EXIT_CONTROL_BIN="$bin/fm-control.sh" FM_IDLE_EXIT_LISTEN_BIN=true FM_IDLE_EXIT_INLINE=1 \
+    FM_IDLE_EXIT_LISTEN_BIN=true \
     "$ROOT/bin/fm-idle-exit.sh" tick >/dev/null || return 1
   cat "$main/control.log"
 }
 
 # The closed mate <home> was given its own wake for the captain's press, the
-# main home was told nothing, and the main home's next tick starts the session.
+# main home was told nothing, and the session was started once, before any tick.
 assert_closed_home_starts() {  # <main> <home> <what>
   assert_contains "$(cat "$2/state/.wake-queue" 2>/dev/null)" "$(printf '\tcheck\t')" "$3 queued nothing in the closed home"
   assert_equals "" "$(find "$1/state/inbox" -type f 2>/dev/null)" "$3 went to the main home's inbox"
-  assert_contains "$(main_home_tick "$1" "$2")" "mate relaunch" "$3 did not start the stopped session"
+  assert_equals "mate relaunch" "$(cat "$1/control.log" 2>/dev/null)" "$3 did not start the stopped session once, at once"
   assert_absent "$1/state/mate.idle-exit" "$3 left the session recorded as stopped"
+  assert_equals "" "$(main_home_tick "$1" "$2")" "the next tick started the session again after $3"
 }
 
 # Run last in every Quarterdeck suite: nothing it did may have reached a real CLI

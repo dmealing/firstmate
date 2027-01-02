@@ -7,7 +7,7 @@
 # Usage:
 #   fm-idle-exit.sh tick
 #   fm-idle-exit.sh exit <task-id>
-#   fm-idle-exit.sh wake <task-id> --trigger <text>
+#   fm-idle-exit.sh wake <task-id> --trigger <text> [--detach]
 #   fm-idle-exit.sh list
 #   fm-idle-exit.sh running <task-id>
 #   fm-idle-exit.sh run <task-id> exit|wake [<args>...]   (internal)
@@ -127,12 +127,16 @@
 # idle-exited without holding the liveness lock that fm-control.sh itself
 # acquires); afterwards the record is removed so on failure the secondmate
 # liveness guarantee takes over on its next tick, and the failure is reported.
+# --detach returns at once and leaves the relaunch running on its own; the next
+# tick reports one that failed.
 #
 # Triggers. bin/fm-send.sh calls wake synchronously after durably recording a
 # steer for a task that has a record, before it rings the doorbell, so the
 # relaunched agent finds the steer (its progress note points a fresh worker at
-# the inbox, and the watcher's ordinary re-ring ladder covers the rest). The
-# tick relaunches a recorded worker when its inbox holds an unhandled message,
+# the inbox, and the watcher's ordinary re-ring ladder covers the rest). A
+# captain's answer or note queued in a stopped secondmate's home calls wake
+# --detach at once (fm_parent_channel_wake_session). The tick is the backstop: it
+# relaunches a recorded worker when its inbox holds an unhandled message,
 # its dated pause reaches its until time, or its current declared wait is no
 # longer the recorded line (resolved, answered, released, or any later event);
 # and a recorded secondmate when its inbox holds an unhandled message, it is
@@ -153,8 +157,7 @@
 # A stopped secondmate whose home uses Quarterdeck keeps listening for the
 # captain's answers: each tick runs `fm-quarterdeck.sh listen --start` in that
 # home, and bin/fm-procevent-quarterdeck.sh applies an answer there and queues
-# its wake in that home, which is the queued row that relaunches the session at
-# the next tick. A listener that cannot be started is reported once. Each tick does the same for a local secondmate
+# its wake in that home, which relaunches the session at once. A listener that cannot be started is reported once. Each tick does the same for a local secondmate
 # whose session is open, because its listener can stop while the session sits
 # idle; one that cannot be started there is only tried again at the next tick.
 #
@@ -189,7 +192,7 @@
 # FM_IDLE_EXIT_ACTION_SECS (default 900, the bound on each lifecycle call and on
 # lock waits), FM_IDLE_EXIT_HELPER_GRACE_SECS (default 180, the grace window
 # above), FM_IDLE_EXIT_TICK_SECS (default 30, the secondmate budget above),
-# and FM_IDLE_EXIT_INLINE=1, which runs tick actions in the foreground.
+# and FM_IDLE_EXIT_INLINE=1, which runs detached actions in the foreground.
 set -eu
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -1216,9 +1219,13 @@ cmd_wake() {
   local id=${1-} trigger kind out rc=0 live_lock
   task_id_ok "$id" || die "usage: fm-idle-exit.sh wake <task-id> --trigger <text>" 2
   shift
-  [ "${1-}" = --trigger ] && [ -n "${2-}" ] || die "usage: fm-idle-exit.sh wake <task-id> --trigger <text>" 2
+  [ "${1-}" = --trigger ] && [ -n "${2-}" ] || die "usage: fm-idle-exit.sh wake <task-id> --trigger <text> [--detach]" 2
   trigger=$2
   record_exists "$id" || return 0
+  if [ "${3-}" = --detach ]; then
+    action_start "$id" wake --trigger "$trigger"
+    return 0
+  fi
   lock_wait "$(lane_lock "$id")" "$ACTION_SECS" || die "another idle-exit action still holds $id"
   record_exists "$id" || return 0
   if [ -n "$(record_get "$id" pending)" ]; then
