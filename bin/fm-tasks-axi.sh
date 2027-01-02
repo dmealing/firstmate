@@ -26,9 +26,9 @@
 # These flags never reach tasks-axi. The Plan's project for the row's repository
 # (fm_plan_project_of in bin/fm-plan-parent-lib.sh) becomes the task's project.
 # When the Plan has none, one line on stderr says so and the task has no
-# project. A new feature is then refused before the row is written, once any
-# project of the Plan asks for documents or sizes, since those rules are found
-# through the project.
+# project. A new feature with no such project, or with no --repo, is refused
+# before the row is written, once any project of the Plan asks for documents or
+# sizes, since those rules are found through the project.
 #
 # Every successful backlog change, `add` included, then starts
 # bin/fm-plan-refresh.sh, which copies it to the Plan in the background. In a
@@ -806,8 +806,9 @@ plan_project() {  # <repo>
 no_project="the Plan has no project for the repository"
 project_help="list them with work-axi project list, or add it with work-axi project set <name> --origin <owner/repo>"
 
-if ! plan_project "$REPO" && [ "${WORK_TYPE:-feature}" = feature ] && [ "$KIND" != scout ] \
+if { [ -z "$REPO" ] || ! plan_project "$REPO"; } && [ "${WORK_TYPE:-feature}" = feature ] && [ "$KIND" != scout ] \
   && { [ "$MINT" = 1 ] || ! fm_plan_show "$ID"; } && fm_plan_has_rules; then
+  [ -n "$REPO" ] || fail "this feature names no repository, so nobody could tell which documents or size it needs; name it with --repo <name>"
   fail "$no_project $REPO, so nobody could tell which documents or size this feature needs; $project_help"
 fi
 

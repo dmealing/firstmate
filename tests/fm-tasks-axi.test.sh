@@ -562,6 +562,11 @@ test_add_names_its_plan_parent() {
     assert_equals 2 "$rc" "a feature under an unknown repository was filed: $out"
     assert_contains "$out" "work-axi project list" "the refusal does not say how to go on: $out"
     ! grep -q t22 "$dir/home/data/backlog.md" || fail "a refused feature wrote a row"
+    rc=0
+    out=$(wrapper_from_code "$dir" add t24 "nameless" --epic ep --asked "test fixture" 2>&1) || rc=$?
+    assert_equals 2 "$rc" "a feature that names no repository was filed: $out"
+    assert_contains "$out" "name it with --repo" "the refusal does not say how to go on: $out"
+    ! grep -q t24 "$dir/home/data/backlog.md" || fail "a refused nameless feature wrote a row"
     wrapper_from_code "$dir" add t22 "stranger" --epic ep --repo not-in-plan --bug "it breaks" >/dev/null 2>&1 \
       || fail "a bug fix under an unknown repository was refused"
     wrapper_from_code "$dir" add t23 "look" --epic ep --repo=not-in-plan --kind=scout --asked "test fixture" >/dev/null 2>&1 \

@@ -1015,52 +1015,73 @@ test_real_plan_answered_design_records_approval_only_on_clear_yes() {
   real home add Test --role first_mate --records-path "$home" >/dev/null || fail "no scratch Plan"
   real add initiative i --name I --home Test --asked "test fixture" >/dev/null || fail "no initiative"
   real add epic e --parent i --name E --home Test --asked "test fixture" >/dev/null || fail "no epic"
-  for id in des-yes des-putoff des-question des-no; do
+  for id in des-yes des-putoff des-question des-no des-unasked des-if des-after des-old; do
     add_work "$home" "$id"
     real add task "$id" --parent e --type design --name "$id" --home Test --asked "test fixture" >/dev/null || fail "no task $id"
     real stage "$id" review >/dev/null || fail "stage review $id failed"
     ask_on "$home" "$id" >/dev/null || fail "ask_on $id failed"
   done
+  for id in des-yes des-putoff des-question des-no des-if des-after; do
+    real ask "$id" --key "$id-ok" --needs approval --home Test --question "Approve $id?" >/dev/null \
+      || fail "no approval question on $id"
+  done
 
   # Clear approval records the yes on the job in the Plan with the card answer
   # as source, so the job finishes with no step by hand.
-  in_plan "$home" captain answer des-yes --decision-file "$(answer_file "$home" "Yes, approve this design")" --source 'captain chat' --release >/dev/null \
+  in_plan "$home" captain answer des-yes --decision-file "$(answer_file "$home" "Yes.")" --source 'captain chat' --release >/dev/null \
     || fail "answering des-yes failed"
   approvals=$(real show des-yes --json | jq -c '[.decisions[] | select(.needs == "approval" and .approval == "approved") | {answer, context}]')
-  jq -e 'length == 1 and .[0].answer == "Yes, approve this design" and (.[0].context | test("Approval given"))' <<<"$approvals" >/dev/null \
+  jq -e 'length == 1 and .[0].answer == "Yes."' <<<"$approvals" >/dev/null \
     || fail "clear approval was not recorded on des-yes: $approvals"
   real stage des-yes accepted --evidence "Card answered" >/dev/null \
     || fail "des-yes could not be finished in the Plan after approval"
   stage=$(real show des-yes --json | jq -r .item.stage)
   assert_equals accepted "$stage" "des-yes did not finish as accepted"
 
-  # A put-off, a question back, or a no records no approval and keeps the job unfinished.
+  # A put-off, a question back, a no, a conditional yes, or a yes to a card
+  # that asked for no approval records no approval and keeps the job unfinished.
   in_plan "$home" captain answer des-putoff --decision-file "$(answer_file "$home" "Not yet, wait until next week")" --source 'captain chat' --release >/dev/null \
     || fail "answering des-putoff failed"
   in_plan "$home" captain answer des-question --decision-file "$(answer_file "$home" "What about caching?")" --source 'captain chat' --release >/dev/null \
     || fail "answering des-question failed"
   in_plan "$home" captain answer des-no --decision-file "$(answer_file "$home" "No, try another approach")" --source 'captain chat' --release >/dev/null \
     || fail "answering des-no failed"
-  for id in des-putoff des-question des-no; do
+  in_plan "$home" captain answer des-unasked --decision-file "$(answer_file "$home" "Yes")" --source 'captain chat' --release >/dev/null \
+    || fail "answering des-unasked failed"
+  in_plan "$home" captain answer des-if --decision-file "$(answer_file "$home" "Yes, if you add rate limiting")" --source 'captain chat' --release >/dev/null \
+    || fail "answering des-if failed"
+  in_plan "$home" captain answer des-after --decision-file "$(answer_file "$home" "Approved after you fix the empty state")" --source 'captain chat' --release >/dev/null \
+    || fail "answering des-after failed"
+  for id in des-putoff des-question des-no des-unasked des-if des-after; do
     approvals=$(real show "$id" --json | jq -r '[.decisions[] | select(.needs == "approval" and .approval == "approved")] | length')
     assert_equals 0 "$approvals" "non-approval answer wrongly recorded approval on $id"
     ! out=$(real stage "$id" accepted --evidence "Card answered" 2>&1) \
       || fail "$id finished in the Plan without approval: $out"
     assert_equals review "$(real show "$id" --json | jq -r .item.stage)" "$id did not stay unfinished in the Plan"
   done
+  real ask des-old --key des-old-ok --needs approval --home Test --question "Approve des-old?" >/dev/null \
+    || fail "no approval question on des-old"
+  real answer des-old-ok --home Test --answer "Yes" --approval approved --by human >/dev/null || fail "no older approval"
+  tasks_in "$home" "done" des-old >/dev/null || fail "closing the des-old row failed"
+  in_plan "$home" captain answer des-old --decision-file "$(answer_file "$home" "No, redo it")" --source 'captain chat' >/dev/null \
+    || fail "answering des-old failed"
+  assert_equals review "$(real show des-old --json | jq -r .item.stage)" "a no finished a job with an older approval"
+
   add_work "$home" des-check
   real add task des-check --parent e --type design --name des-check --criterion "The page loads" --home Test --asked "test fixture" >/dev/null \
     || fail "no task des-check"
   real stage des-check review >/dev/null || fail "stage review des-check failed"
   ask_on "$home" des-check >/dev/null || fail "ask_on des-check failed"
+  real ask des-check --key des-check-ok --needs approval --home Test --question "Approve des-check?" >/dev/null \
+    || fail "no approval question on des-check"
   mkdir -p "$home/data/des-check"
   printf '1\tmet\tloaded it\n' > "$home/data/des-check/checks.tsv"
   tasks_in "$home" "done" des-check >/dev/null || fail "closing the des-check row failed"
-  in_plan "$home" captain answer des-check --decision-file "$(answer_file "$home" "Yes, approve this design")" --source 'captain chat' >/dev/null \
+  in_plan "$home" captain answer des-check --decision-file "$(answer_file "$home" "Yes")" --source 'captain chat' >/dev/null \
     || fail "answering des-check failed"
   assert_equals accepted "$(real show des-check --json | jq -r .item.stage)" "an approved job with an answered open check did not finish"
 
-  pass "a clear yes on a design card records Plan approval and lets it finish; put-off, question, and no record none"
+  pass "a clear yes on a design card records Plan approval and lets it finish; anything else records none"
 }
 
 test_answered_review_card_prompts_when_still_at_review() {
