@@ -1054,6 +1054,26 @@ test_real_plan_closes_an_answered_question() {
     in_plan "$home" captain answer "$id" --decision-file "$(answer_file "$home" south)" --source chat >/dev/null \
       || fail "answering $id again failed"
   done
+  # A refresh copies it between the answer's look at the Plan and its add.
+  in_plan "$home" run_list_command add q-race "Which tunnel?" --kind captain --repo sample --epic e >/dev/null || fail "no q-race"
+  ask_on "$home" q-race >/dev/null || fail "asking q-race failed"
+  printf '#!/usr/bin/env bash\n[ "$1 $2" != "add task" ] || "%s" import "%s" --home Test --no-ledger >/dev/null\nexec "%s" "$@"\n' \
+    "$real" "$home" "$real" > "$home/fakebin/work-axi"
+  in_plan "$home" captain answer q-race --decision-file "$(answer_file "$home" south)" --source chat >/dev/null \
+    || fail "answering q-race failed"
+  printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$real" > "$home/fakebin/work-axi"
+  # The same keyed answer again, after the Plan was down for the first one.
+  in_plan "$home" run_list_command add q-keyed "Which ferry?" --kind captain --repo sample --epic e >/dev/null || fail "no q-keyed"
+  ask_on "$home" q-keyed >/dev/null || fail "asking q-keyed failed"
+  mv "$home/fakebin/work-axi" "$home/work-axi.up"
+  printf '#!/usr/bin/env bash\necho "the Plan is down" >&2\nexit 1\n' > "$home/fakebin/work-axi"
+  chmod +x "$home/fakebin/work-axi"
+  printf 'q-keyed\tsouth\n' | in_plan "$home" captain answers --any-origin --source 'a captured press' >/dev/null 2>&1 \
+    || fail "a Plan that is down blocked the keyed answer"
+  mv -f "$home/work-axi.up" "$home/fakebin/work-axi"
+  real import "$home" --home Test --no-ledger >/dev/null || fail "the copy of q-keyed failed"
+  printf 'q-keyed\tsouth\n' | in_plan "$home" captain answers --any-origin --source 'a captured press' >/dev/null \
+    || fail "the keyed answer given again failed"
   # A feature finished with no documents, which the Plan must still hold back.
   real add task feat --parent e --name "Build it" --project sample --home Test --asked "test fixture" >/dev/null || fail "no feature"
   add_work "$home" feat
@@ -1064,6 +1084,8 @@ test_real_plan_closes_an_answered_question() {
   assert_equals "e research accepted" "$(row q-late)" "a question copied only once answered did not close under its epic"
   assert_equals "e research accepted" "$(row q-cut)" "an answer cut off halfway did not close once repeated"
   assert_equals "e research accepted" "$(row q-down)" "a question closed while the Plan was down did not close once repeated"
+  assert_equals "e research accepted" "$(row q-race)" "a question a refresh added first did not close"
+  assert_equals "e research accepted" "$(row q-keyed)" "a repeated keyed answer did not close the question"
   assert_equals "unsorted-test research accepted" "$(row q-bare)" "an answered question with no place did not close"
   assert_equals "e feature merged" "$(row feat)" "a feature with no documents was let through"
   pass "a question filed and answered closes in the Plan under its epic, and a feature still needs its documents"

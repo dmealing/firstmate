@@ -255,18 +255,19 @@ fm_plan_record() {  # <label> <id> <title> <kind> <project> <place-flag> <value>
 # as when a supervisor closes it, it stays out of the Plan. Returns 1 with the
 # reason in FM_PLAN_JSON when the Plan did not take it.
 fm_plan_question_closes() {  # <label> <id> <title> <epic> <answer>
-  local label=$1 id=$2 rc=0 revision
+  local label=$1 id=$2 rc=0 revision out added=0
   local -a place=(--unsorted 'a question for the captain that names no epic') ends=(--type research --done-when accepted)
   [ -z "$4" ] || place=(--parent "$4")
   fm_plan_show "$id" || rc=$?
   if [ "$rc" = 1 ]; then
     [ -n "$5" ] || return 0
     # One word alone is read as the id of a card.
-    FM_PLAN_JSON=$(fm_run_timed 10 work-axi add task "$id" --name "${3:0:120}" --home "$label" --by firstmate \
-      "${place[@]}" "${ends[@]}" --asked "The captain answered: ${5:0:500}" --json 2>&1) || return 1
+    out=$(fm_run_timed 10 work-axi add task "$id" --name "${3:0:120}" --home "$label" --by firstmate \
+      "${place[@]}" "${ends[@]}" --asked "The captain answered: ${5:0:500}" --json 2>&1) || added=$?
     # A Plan refresh may have added it first, as a feature.
     rc=0
     fm_plan_show "$id" || rc=$?
+    [ "$rc" = 0 ] || [ "$added" = 0 ] || FM_PLAN_JSON=$out
   fi
   [ "$rc" = 0 ] || return 1
   revision=$(jq -r --arg home "$label" 'select(.item.level == "task" and .home.name == $home)

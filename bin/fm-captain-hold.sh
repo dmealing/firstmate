@@ -3861,6 +3861,7 @@ command_answers() {
           && closed_answer_replay_mode_compatible "$recorded_mode" "$body"; } \
         || { [ "$release_flag" = --release ] && [ "$state" != "done" ] \
           && [ "$hold_kind" != captain ] && [ "$recorded_mode" = released ]; }; then
+        [ "$state" != "done" ] || (DECISION_TEXT=$(cat "$tmp"); plan_question_closes "$id") </dev/null
         occurrence=$(resolution_record_count "$body")
         local replay_decision
         replay_decision=$(newest_recorded_answer "$body")
