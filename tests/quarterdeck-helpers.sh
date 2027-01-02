@@ -724,6 +724,9 @@ assert_closed_home_starts() {  # <main> <home> <what>
   assert_equals "" "$(find "$1/state/inbox" -type f 2>/dev/null)" "$3 went to the main home's inbox"
   assert_equals "mate relaunch" "$(cat "$1/control.log" 2>/dev/null)" "$3 did not start the stopped session once, at once"
   assert_absent "$1/state/mate.idle-exit" "$3 left the session recorded as stopped"
+  FM_HOME="$1" FM_STATE_OVERRIDE="$1/state" FM_CONFIG_OVERRIDE="$1/config" \
+    "$ROOT/bin/fm-idle-exit.sh" wake mate --trigger 'the same again' --detach || fail "a second start was not ignored after $3"
+  assert_equals "mate relaunch" "$(cat "$1/control.log")" "a second start reached the running session after $3"
   assert_equals "" "$(main_home_tick "$1" "$2")" "the next tick started the session again after $3"
 }
 

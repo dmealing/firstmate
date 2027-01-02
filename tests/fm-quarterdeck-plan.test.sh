@@ -1033,6 +1033,27 @@ test_real_plan_closes_an_answered_question() {
     in_plan "$home" captain answer "$id" --decision-file "$(answer_file "$home" south)" --source chat >/dev/null \
       || fail "answering $id failed"
   done
+  # Cut off after the Plan's half: the Plan has it and a refresh ran, but the row is open.
+  in_plan "$home" run_list_command add q-cut "Which path?" --kind captain --repo sample --epic e >/dev/null || fail "no q-cut"
+  ask_on "$home" q-cut >/dev/null || fail "asking q-cut failed"
+  real add task q-cut --parent e --name "Which path?" --home Test --type research --done-when accepted --asked "test fixture" >/dev/null \
+    || fail "no half-written q-cut"
+  real import "$home" --home Test --no-ledger >/dev/null || fail "the copy of q-cut failed"
+  # Closed while the Plan could not be written, then copied closed.
+  in_plan "$home" run_list_command add q-down "Which bridge?" --kind captain --repo sample --epic e >/dev/null || fail "no q-down"
+  ask_on "$home" q-down >/dev/null || fail "asking q-down failed"
+  mv "$home/fakebin/work-axi" "$home/work-axi.up"
+  printf '#!/usr/bin/env bash\necho "the Plan is down" >&2\nexit 1\n' > "$home/fakebin/work-axi"
+  chmod +x "$home/fakebin/work-axi"
+  in_plan "$home" captain answer q-down --decision-file "$(answer_file "$home" south)" --source chat >/dev/null 2>&1 \
+    || fail "a Plan that is down blocked the answer"
+  mv -f "$home/work-axi.up" "$home/fakebin/work-axi"
+  real import "$home" --home Test --no-ledger >/dev/null || fail "the copy of q-down failed"
+  # The same answer again, for these two and for one that closed well.
+  for id in q-cut q-down q-copied; do
+    in_plan "$home" captain answer "$id" --decision-file "$(answer_file "$home" south)" --source chat >/dev/null \
+      || fail "answering $id again failed"
+  done
   # A feature finished with no documents, which the Plan must still hold back.
   real add task feat --parent e --name "Build it" --project sample --home Test --asked "test fixture" >/dev/null || fail "no feature"
   add_work "$home" feat
@@ -1041,6 +1062,8 @@ test_real_plan_closes_an_answered_question() {
 
   assert_equals "e research accepted" "$(row q-copied)" "an answered question did not close under its epic"
   assert_equals "e research accepted" "$(row q-late)" "a question copied only once answered did not close under its epic"
+  assert_equals "e research accepted" "$(row q-cut)" "an answer cut off halfway did not close once repeated"
+  assert_equals "e research accepted" "$(row q-down)" "a question closed while the Plan was down did not close once repeated"
   assert_equals "unsorted-test research accepted" "$(row q-bare)" "an answered question with no place did not close"
   assert_equals "e feature merged" "$(row feat)" "a feature with no documents was let through"
   pass "a question filed and answered closes in the Plan under its epic, and a feature still needs its documents"

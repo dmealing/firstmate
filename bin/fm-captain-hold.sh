@@ -2745,7 +2745,8 @@ leave_work_open() {  # <task-id>; 1 when this row closes instead, 2 on failure
 }
 
 # Before the row closes, so that no Plan refresh copies it closed as a feature.
-# A Plan that cannot be written never blocks the close.
+# A Plan that cannot be written never blocks the close; the same answer given
+# again then repairs it, as does an answer recorded on a row already closed.
 plan_question_closes() {  # <task-id>
   local label body epic answer=''
   task_show "$1" || return 0
@@ -2908,6 +2909,7 @@ command_answer() {
         || fail "task $id records this resolution with mode ${recorded_mode:-unknown}; it is not a captain-answer replay"
       [ "$release" = 0 ] \
         || fail "task $id records this answer with mode ${recorded_mode:-unknown}; --release cannot reopen a closed task"
+      plan_question_closes "$id"
       remove_interrupted_answer_stamp "$id"
       if [ "$recorded_mode" = repaired ]; then
         settle_reason="captain answered (repaired${answer_source:+; $answer_source})"
@@ -2927,6 +2929,7 @@ command_answer() {
       || fail "task $id was never held for the captain; nothing to record an answer on"
     require_answer_source "$id" "$answer_source"
     write_resolution_record "$id" repaired "$body"
+    plan_question_closes "$id"
     remove_interrupted_answer_stamp "$id"
     task_show "$id" || fail "task $id disappeared while recording the answer"
     show=$TASK_SHOW_OUTPUT
