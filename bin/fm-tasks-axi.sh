@@ -36,10 +36,11 @@
 # the hold bin/fm-captain-hold.sh put there (bin/fm-quarterdeck.sh work-release).
 #
 # `add` also takes the Plan's reason flags - at most one of --asked "<words, or
-# card or note id>", --piece-of <task, card or note id>, --bug "<what is
-# broken>", or --urgent "<why it cannot wait>" - plus --type <work type>
-# (defaulting to bug with --bug or --urgent) and --size-hours <number>, the
-# rough size in agent hours, which it forwards to the Plan
+# card or note id>", --right-away "<the captain's words>" (opens Fix right away;
+# --asked alone will stop opening it), --piece-of <task, card or note id>,
+# --bug "<what is broken>", or --urgent "<why it cannot wait>" - plus --type
+# <work type> (defaulting to bug with --bug or --urgent) and --size-hours
+# <number>, the rough size in agent hours, which it forwards to the Plan
 # write and keeps from tasks-axi, never recording a task as approved unless a
 # reason was given. work-axi add --help owns their values and when the Plan
 # takes a new task straight in or holds it back as a waiting idea. When the Plan
@@ -259,7 +260,7 @@ case "${1:-}" in
           esac
           [ "$flag" = --initiative ] || PARENT_FLAGS=$((PARENT_FLAGS + 1))
           ;;
-        --asked|--piece-of|--bug|--urgent|--type|--size-hours|--asked=*|--piece-of=*|--bug=*|--urgent=*|--type=*|--size-hours=*)
+        --asked|--right-away|--piece-of|--bug|--urgent|--type|--size-hours|--asked=*|--right-away=*|--piece-of=*|--bug=*|--urgent=*|--type=*|--size-hours=*)
           flag=${1%%=*}
           if [ "$flag" = "$1" ]; then
             [ "$#" -gt 1 ] || fail "$flag needs a value"
@@ -727,7 +728,7 @@ if [ "$PARENT_FLAGS" = 0 ]; then
   fail "a new task names its epic: $THREE_CHOICES"
 fi
 
-[ "${#REASON_FLAGS[@]}" -le 2 ] || fail "give one reason only: --asked, --piece-of, --bug or --urgent"
+[ "${#REASON_FLAGS[@]}" -le 2 ] || fail "give one reason only: --asked, --right-away, --piece-of, --bug or --urgent"
 PLAN_FLAGS=()
 if [ "${#REASON_FLAGS[@]}" -eq 2 ]; then
   case "${REASON_FLAGS[0]}" in
@@ -787,7 +788,7 @@ if [ "${#REASON_FLAGS[@]}" -eq 0 ] && [ "$files_idea" = 1 ]; then
     fm_plan_show "$ID" || plan_rc=$?
   fi
   [ "$plan_rc" != 1 ] ||
-    fail "this files an idea, which the Plan does not take as a new task: place it under an approved, open epic with --epic <key>, or pass one of --asked, --piece-of, --type bug --bug, or --urgent"
+    fail "this files an idea, which the Plan does not take as a new task: place it under an approved, open epic with --epic <key>, or pass one of --asked, --right-away, --piece-of, --type bug --bug, or --urgent"
 fi
 
 # Set PLAN_PROJECT for the repository <repo>. Returns 1 when the Plan has none.
@@ -841,7 +842,7 @@ plan_project "$repo" \
   || printf 'fm-tasks-axi: %s %s, so %s has no project there; %s\n' "$no_project" "$repo" "$id" "$project_help" >&2
 if fm_plan_record "$PLAN_LABEL" "$id" "$title" "$kind" "$PLAN_PROJECT" "${place[@]}" ${PLAN_FLAGS[@]+"${PLAN_FLAGS[@]}"}; then
   if [ "${FM_PLAN_HELD_BACK:-0}" = 1 ]; then
-    printf 'fm-tasks-axi: the Plan holds %s back because no reason was given; to let it in, pass --asked, --piece-of, --type bug --bug, or --urgent\n' "$id" >&2
+    printf 'fm-tasks-axi: the Plan holds %s back because no reason was given; to let it in, pass --asked, --right-away, --piece-of, --type bug --bug, or --urgent\n' "$id" >&2
   fi
   exit 0
 fi

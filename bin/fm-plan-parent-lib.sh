@@ -187,7 +187,7 @@ fm_plan_has_rules() {
 # when there is one, is its project there (fm_plan_project_of). A task the Plan already holds as this home's task is moved
 # there, or for `--unsorted` gets the reason as a note. A key held by anything
 # else is left alone and sets FM_PLAN_KEY_TAKEN=1.
-# Further work-axi add flags (such as --asked, --piece-of, --bug, --urgent,
+# Further work-axi add flags (such as --asked, --right-away, --piece-of, --bug, --urgent,
 # --size-hours, and --type) may follow the place; they reach a new task only. When work-axi holds
 # a new task back as a waiting idea instead of adding it to the Plan,
 # FM_PLAN_HELD_BACK=1 is set and fm_plan_record returns 0.

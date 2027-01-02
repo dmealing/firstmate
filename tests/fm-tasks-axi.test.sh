@@ -921,6 +921,38 @@ SH
     err=$(PATH="$dir/stub-held:$PATH" wrapper_from_code "$dir" add stub-held "flagged but held" --epic ep --asked "words" 2>&1 >/dev/null) \
       || fail "stub-held add failed: $err"
     assert_contains "$err" "holds stub-held back" "did not report held back when work-axi returned suggested: $err"
+
+    # 9. --right-away is documented in --help, forwarded to work-axi add, kept
+    #    out of tasks-axi, and shows work-axi's refusal when unsupported.
+    help_out=$(wrapper_from_code "$dir" --help)
+    assert_contains "$help_out" "--right-away" "--help did not document --right-away"
+    real_wa=$(command -v work-axi)
+    mkdir -p "$dir/stub-ra-ok" "$dir/stub-ra-old"
+    cat > "$dir/stub-ra-ok/work-axi" <<SH
+#!/usr/bin/env bash
+case "\${1:-}" in
+  add) printf '%s\n' "\$*" > "$dir/ra-args.txt"; printf '{"created":true,"item":{"key":"ra-ok"}}\n'; exit 0 ;;
+  *) exec "$real_wa" "\$@" ;;
+esac
+SH
+    cat > "$dir/stub-ra-old/work-axi" <<SH
+#!/usr/bin/env bash
+case "\${1:-}" in
+  add) printf 'error: unknown flag --right-away\n'; exit 2 ;;
+  *) exec "$real_wa" "\$@" ;;
+esac
+SH
+    chmod +x "$dir/stub-ra-ok/work-axi" "$dir/stub-ra-old/work-axi"
+    err=$(PATH="$dir/stub-ra-ok:$PATH" wrapper_from_code "$dir" add ra-ok "fix right away" --epic ep --right-away "fix this right now" 2>&1 >/dev/null) \
+      || fail "--right-away add failed against accepting work-axi: $err"
+    assert_contains "$(cat "$dir/ra-args.txt")" "--right-away fix this right now" "--right-away was not forwarded to work-axi add"
+    rc=0; err=$(PATH="$dir/stub-ra-old:$PATH" wrapper_from_code "$dir" add ra-old "old cli" --epic ep --right-away "fix this right now" 2>&1 >/dev/null) || rc=$?
+    assert_equals 1 "$rc" "--right-away refusal from work-axi must exit 1"
+    assert_contains "$err" "unknown flag --right-away" "work-axi refusal for --right-away was hidden: $err"
+    rc=0; wrapper_from_code "$dir" add ra-two "two reasons" --epic ep --asked "words" --right-away "now" >/dev/null 2>&1 || rc=$?
+    assert_equals 2 "$rc" "must refuse combining --asked and --right-away"
+    rc=0; wrapper_from_code "$dir" add ra-blank "blank reason" --epic ep --right-away "   " >/dev/null 2>&1 || rc=$?
+    assert_equals 2 "$rc" "must refuse blank --right-away"
   ) || exit 1
 
   # Non-Plan homes strip the new reason and type flags cleanly.
@@ -928,6 +960,8 @@ SH
     || fail "add with --type/--bug without a Plan store failed"
   WORK_DB_PATH="$dir/absent.sqlite" wrapper_from_code "$dir" add non-plan-2 "plain piece" --epic ep --piece-of non-plan-1 >/dev/null \
     || fail "add with --piece-of without a Plan store failed"
+  WORK_DB_PATH="$dir/absent.sqlite" wrapper_from_code "$dir" add non-plan-3 "plain right away" --epic ep --right-away "fix now" >/dev/null \
+    || fail "add with --right-away without a Plan store failed"
   pass "add passes each Plan reason and reports when the Plan holds a task back"
 }
 
