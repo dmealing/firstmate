@@ -442,61 +442,119 @@ status_note_url_words() {  # <note>
   done
 }
 
-# 0 when <status-file> line <line> was written after a recorded merge marker
-# for <url> in <state-dir>. A pause written after the PR already merged (for
-# example waiting for a post-merge deploy window) must stay paused rather than
-# being read as done for the already-merged PR.
-_fm_status_after_pr_merge() {  # <state-dir> <task> <url> <status-file> <line>
-  local __fm_am_state=$1 __fm_am_task=$2 __fm_am_url=$3 __fm_am_f=$4 __fm_am_line=$5
-  local __fm_am_notified='' __fm_am_land='' __fm_am_marker='' __fm_am_v __fm_am_a __fm_am_b __fm_am_c __fm_am_d __fm_am_u
-  local __fm_am_at='' __fm_am_mepoch='' __fm_am_l
-  if [ -f "$__fm_am_state/$__fm_am_task.pr-poll-merge-notified" ] \
-    && [ ! -L "$__fm_am_state/$__fm_am_task.pr-poll-merge-notified" ] \
-    && [ -r "$__fm_am_state/$__fm_am_task.pr-poll-merge-notified" ]; then
-    if { IFS= read -r __fm_am_v && IFS= read -r __fm_am_a && IFS= read -r __fm_am_b && IFS= read -r __fm_am_c && IFS= read -r __fm_am_d; } \
-      < "$__fm_am_state/$__fm_am_task.pr-poll-merge-notified" 2>/dev/null; then
-      if [ "$__fm_am_v" = fm-pr-poll-merge-notified-v1 ]; then
-        case "$__fm_am_a" in
-          github)  __fm_am_u="https://$__fm_am_b/$__fm_am_c/pull/$__fm_am_d" ;;
-          gitlab)  __fm_am_u="https://$__fm_am_b/$__fm_am_c/-/merge_requests/$__fm_am_d" ;;
-          gerrit)  __fm_am_u="https://$__fm_am_b/c/$__fm_am_c/+/$__fm_am_d" ;;
-          forgejo) __fm_am_u="https://$__fm_am_b/$__fm_am_c/pulls/$__fm_am_d" ;;
-          *)       __fm_am_u='' ;;
+# Pure local check: succeeds when <url> has a recorded merge marker for <task>
+# in <state-dir> (state/<task>.pr-poll-merge-notified or
+# state/<task>.review-park-land). Sets FM_MERGED_CLEANUP_MARKER to the earliest
+# matching marker file so callers (status_pr_is_ready here and
+# fm_merged_cleanup_marker in bin/fm-merge-outcome-lib.sh) share one rule.
+# shellcheck disable=SC2034 # Public result consumed by sourcing callers.
+FM_MERGED_CLEANUP_MARKER=
+fm_pr_merge_marker_for_url() {  # <state-dir> <task> <url>
+  local __fm_mm_state=$1 __fm_mm_task=$2 __fm_mm_url=$3
+  local __fm_mm_notified='' __fm_mm_land='' __fm_mm_v __fm_mm_a __fm_mm_b __fm_mm_c __fm_mm_d __fm_mm_u __fm_mm_l
+  FM_MERGED_CLEANUP_MARKER=
+  [ -n "$__fm_mm_url" ] || return 1
+  if command -v fm_pr_url_parse >/dev/null 2>&1 \
+    && command -v fm_pr_poll_merge_already_notified >/dev/null 2>&1; then
+    if fm_pr_url_parse "$__fm_mm_url" \
+      && fm_pr_poll_merge_already_notified "$__fm_mm_state" "$__fm_mm_task" \
+        "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"; then
+      __fm_mm_notified="$__fm_mm_state/$__fm_mm_task.pr-poll-merge-notified"
+    fi
+  elif [ -f "$__fm_mm_state/$__fm_mm_task.pr-poll-merge-notified" ] \
+    && [ ! -L "$__fm_mm_state/$__fm_mm_task.pr-poll-merge-notified" ] \
+    && [ -r "$__fm_mm_state/$__fm_mm_task.pr-poll-merge-notified" ]; then
+    if { IFS= read -r __fm_mm_v && IFS= read -r __fm_mm_a && IFS= read -r __fm_mm_b && IFS= read -r __fm_mm_c && IFS= read -r __fm_mm_d; } \
+      < "$__fm_mm_state/$__fm_mm_task.pr-poll-merge-notified" 2>/dev/null; then
+      if [ "$__fm_mm_v" = fm-pr-poll-merge-notified-v1 ]; then
+        case "$__fm_mm_a" in
+          github)  __fm_mm_u="https://$__fm_mm_b/$__fm_mm_c/pull/$__fm_mm_d" ;;
+          gitlab)  __fm_mm_u="https://$__fm_mm_b/$__fm_mm_c/-/merge_requests/$__fm_mm_d" ;;
+          gerrit)  __fm_mm_u="https://$__fm_mm_b/c/$__fm_mm_c/+/$__fm_mm_d" ;;
+          forgejo) __fm_mm_u="https://$__fm_mm_b/$__fm_mm_c/pulls/$__fm_mm_d" ;;
+          *)       __fm_mm_u='' ;;
         esac
-        [ -n "$__fm_am_u" ] && [ "$__fm_am_u" = "$__fm_am_url" ] \
-          && __fm_am_notified="$__fm_am_state/$__fm_am_task.pr-poll-merge-notified"
+        [ -n "$__fm_mm_u" ] && [ "$__fm_mm_u" = "$__fm_mm_url" ] \
+          && __fm_mm_notified="$__fm_mm_state/$__fm_mm_task.pr-poll-merge-notified"
       fi
     fi
   fi
-  if [ -f "$__fm_am_state/$__fm_am_task.review-park-land" ] \
-    && [ ! -L "$__fm_am_state/$__fm_am_task.review-park-land" ] \
-    && [ -r "$__fm_am_state/$__fm_am_task.review-park-land" ]; then
-    while IFS= read -r __fm_am_l || [ -n "$__fm_am_l" ]; do
-      [ "$__fm_am_l" = "pr=$__fm_am_url" ] && __fm_am_land="$__fm_am_state/$__fm_am_task.review-park-land"
-    done < "$__fm_am_state/$__fm_am_task.review-park-land"
+  if [ -f "$__fm_mm_state/$__fm_mm_task.review-park-land" ] \
+    && [ ! -L "$__fm_mm_state/$__fm_mm_task.review-park-land" ] \
+    && [ -r "$__fm_mm_state/$__fm_mm_task.review-park-land" ]; then
+    while IFS= read -r __fm_mm_l || [ -n "$__fm_mm_l" ]; do
+      [ "$__fm_mm_l" = "pr=$__fm_mm_url" ] && __fm_mm_land="$__fm_mm_state/$__fm_mm_task.review-park-land"
+    done < "$__fm_mm_state/$__fm_mm_task.review-park-land"
   fi
-  if [ -n "$__fm_am_notified" ] && [ -n "$__fm_am_land" ]; then
-    if [ "$__fm_am_land" -ot "$__fm_am_notified" ]; then
-      __fm_am_marker=$__fm_am_land
+  if [ -n "$__fm_mm_notified" ] && [ -n "$__fm_mm_land" ]; then
+    if [ "$__fm_mm_land" -ot "$__fm_mm_notified" ]; then
+      FM_MERGED_CLEANUP_MARKER=$__fm_mm_land
     else
-      __fm_am_marker=$__fm_am_notified
+      FM_MERGED_CLEANUP_MARKER=$__fm_mm_notified
     fi
-  else
-    __fm_am_marker=${__fm_am_notified:-$__fm_am_land}
+    return 0
+  elif [ -n "$__fm_mm_notified" ]; then
+    FM_MERGED_CLEANUP_MARKER=$__fm_mm_notified
+    return 0
+  elif [ -n "$__fm_mm_land" ]; then
+    FM_MERGED_CLEANUP_MARKER=$__fm_mm_land
+    return 0
   fi
-  [ -n "$__fm_am_marker" ] || return 1
+  return 1
+}
+
+# 0 when <line> in <status-file> was written after <merge-marker>. Uses the
+# line's explicit [at=<epoch>] tag when present and falls back to file mtimes,
+# with -nt subsecond tiebreaking on same-second timestamps. Pass `last-only` as
+# <mode> when <line> may be an earlier line in <status-file> so file mtime is
+# trusted only when <line> is the last nonblank line.
+fm_status_written_after_merge() {  # <status-file> <line> <merge-marker> <state> <id> [last-only]
+  local __fm_am_f=$1 __fm_am_line=$2 __fm_am_marker=$3 __fm_am_state=$4 __fm_am_id=$5 __fm_am_mode=${6-}
+  local __fm_am_mepoch='' __fm_am_at='' __fm_am_smtime=''
+  [ -n "$__fm_am_marker" ] && [ -e "$__fm_am_marker" ] || return 1
+  if command -v fm_path_mtime >/dev/null 2>&1; then
+    __fm_am_mepoch=$(fm_path_mtime "$__fm_am_marker") || __fm_am_mepoch=''
+  elif [ "$_FM_CLASSIFY_UNAME_S" = Darwin ]; then
+    __fm_am_mepoch=$(stat -f %m "$__fm_am_marker" 2>/dev/null) || __fm_am_mepoch=''
+  else
+    __fm_am_mepoch=$(stat -c %Y "$__fm_am_marker" 2>/dev/null) || __fm_am_mepoch=''
+  fi
   if _fm_status_at_epoch "$__fm_am_line" __fm_am_at; then
-    __fm_am_mepoch=$(stat -c %Y "$__fm_am_marker" 2>/dev/null || stat -f %m "$__fm_am_marker" 2>/dev/null || true)
     case "$__fm_am_mepoch" in
-      ''|*[!0-9]*) ;;
+      ''|*[!0-9]*)
+        [ "$__fm_am_mode" = last-only ] || return 1
+        ;;
       *)
         [ "$__fm_am_at" -gt "$__fm_am_mepoch" ] && return 0
         [ "$__fm_am_at" -lt "$__fm_am_mepoch" ] && return 1
+        if [ "$__fm_am_mode" != last-only ]; then
+          [ "$__fm_am_marker" -nt "$__fm_am_f" ] && return 1
+          [ "$__fm_am_f" -nt "$__fm_am_marker" ] && return 0
+          [ ! -e "$__fm_am_state/$__fm_am_id.review-park" ]
+          return $?
+        fi
         ;;
     esac
   fi
-  [ "$(awk 'NF { l = $0 } END { print l }' "$__fm_am_f" 2>/dev/null)" = "$__fm_am_line" ] \
-    && [ "$__fm_am_f" -nt "$__fm_am_marker" ]
+  if [ "$__fm_am_mode" = last-only ]; then
+    [ "$(awk 'NF { l = $0 } END { print l }' "$__fm_am_f" 2>/dev/null)" = "$__fm_am_line" ] \
+      && [ "$__fm_am_f" -nt "$__fm_am_marker" ]
+    return $?
+  fi
+  case "$__fm_am_mepoch" in ''|*[!0-9]*) return 1 ;; esac
+  if command -v fm_path_mtime >/dev/null 2>&1; then
+    __fm_am_smtime=$(fm_path_mtime "$__fm_am_f") || return 1
+  elif [ "$_FM_CLASSIFY_UNAME_S" = Darwin ]; then
+    __fm_am_smtime=$(stat -f %m "$__fm_am_f" 2>/dev/null) || return 1
+  else
+    __fm_am_smtime=$(stat -c %Y "$__fm_am_f" 2>/dev/null) || return 1
+  fi
+  case "$__fm_am_smtime" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$__fm_am_smtime" -gt "$__fm_am_mepoch" ] && return 0
+  [ "$__fm_am_smtime" -lt "$__fm_am_mepoch" ] && return 1
+  [ "$__fm_am_marker" -nt "$__fm_am_f" ] && return 1
+  [ "$__fm_am_f" -nt "$__fm_am_marker" ] && return 0
+  [ ! -e "$__fm_am_state/$__fm_am_id.review-park" ]
 }
 
 # 0 when the task owning <status-file> has <url> locally recorded as a ready pull
@@ -526,7 +584,9 @@ status_pr_is_ready() {  # <status-file> <url> [<line>]
     esac
   fi
   [ ! -f "$__fm_rp_state/$__fm_rp_task.review-park" ] || return 1
-  if [ "$#" -ge 3 ] && _fm_status_after_pr_merge "$__fm_rp_state" "$__fm_rp_task" "$__fm_rp_url" "$__fm_rp_mtime_f" "$3"; then
+  if [ "$#" -ge 3 ] \
+    && fm_pr_merge_marker_for_url "$__fm_rp_state" "$__fm_rp_task" "$__fm_rp_url" \
+    && fm_status_written_after_merge "$__fm_rp_mtime_f" "$3" "$FM_MERGED_CLEANUP_MARKER" "$__fm_rp_state" "$__fm_rp_task" last-only; then
     return 1
   fi
   if [ -f "$__fm_rp_meta" ] && [ ! -L "$__fm_rp_meta" ] && [ -r "$__fm_rp_meta" ]; then

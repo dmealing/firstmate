@@ -277,83 +277,16 @@ fm_merged_session_liveness() {  # <meta>
 
 # Pure local check: succeeds when a ship record has a recorded PR whose merge
 # was already recorded (state/<id>.pr-poll-merge-notified or
-# state/<id>.review-park-land). Sets FM_MERGED_CLEANUP_MARKER to the earliest
-# matching marker file so callers can tell whether a status line was written
-# after the merge.
-# shellcheck disable=SC2034 # Public result consumed by sourcing callers.
-FM_MERGED_CLEANUP_MARKER=
+# state/<id>.review-park-land). Sets FM_MERGED_CLEANUP_MARKER via the shared
+# fm_pr_merge_marker_for_url helper in bin/fm-classify-lib.sh.
 fm_merged_cleanup_marker() {  # <state> <id>
-  local state=$1 id=$2 meta pr m_notified='' m_land=''
+  local state=$1 id=$2 meta pr
   FM_MERGED_CLEANUP_MARKER=
   _fm_merge_require_wake "$state"
   meta="$state/$id.meta"
   [ -f "$meta" ] && [ ! -L "$meta" ] || return 1
   pr=$(fm_meta_get "$meta" pr)
-  [ -n "$pr" ] || return 1
-  if fm_pr_url_parse "$pr" \
-     && fm_pr_poll_merge_already_notified "$state" "$id" \
-        "$FM_PR_PROVIDER" "$FM_PR_HOST" "$FM_PR_PATH" "$FM_PR_NUMBER"; then
-    m_notified="$state/$id.pr-poll-merge-notified"
-  fi
-  if [ -f "$state/$id.review-park-land" ] && [ ! -L "$state/$id.review-park-land" ] \
-     && [ "$(fm_meta_get "$state/$id.review-park-land" pr)" = "$pr" ]; then
-    m_land="$state/$id.review-park-land"
-  fi
-  if [ -n "$m_notified" ] && [ -n "$m_land" ]; then
-    if [ "$m_land" -ot "$m_notified" ]; then
-      FM_MERGED_CLEANUP_MARKER=$m_land
-    else
-      FM_MERGED_CLEANUP_MARKER=$m_notified
-    fi
-    return 0
-  elif [ -n "$m_notified" ]; then
-    FM_MERGED_CLEANUP_MARKER=$m_notified
-    return 0
-  elif [ -n "$m_land" ]; then
-    FM_MERGED_CLEANUP_MARKER=$m_land
-    return 0
-  fi
-  return 1
-}
-
-# 0 when <line> in <status-file> was written after <merge-marker>. Uses the
-# line's explicit [at=<epoch>] tag when present and falls back to file mtimes,
-# with -nt subsecond tiebreaking on same-second timestamps.
-_fm_status_written_after_merge() {  # <status-file> <line> <merge-marker> <state> <id>
-  local status_file=$1 line=$2 marker=$3 state=$4 id=$5
-  local merge_epoch line_at status_mtime
-  [ -n "$marker" ] && [ -e "$marker" ] || return 1
-  merge_epoch=$(fm_path_mtime "$marker") || return 1
-  case "$merge_epoch" in ''|*[!0-9]*) return 1 ;; esac
-  if _fm_status_at_epoch "$line" line_at; then
-    if [ "$line_at" -gt "$merge_epoch" ]; then
-      return 0
-    elif [ "$line_at" -lt "$merge_epoch" ]; then
-      return 1
-    fi
-    if [ "$marker" -nt "$status_file" ]; then
-      return 1
-    fi
-    if [ "$status_file" -nt "$marker" ]; then
-      return 0
-    fi
-    [ ! -e "$state/$id.review-park" ]
-    return $?
-  fi
-  status_mtime=$(fm_path_mtime "$status_file") || return 1
-  case "$status_mtime" in ''|*[!0-9]*) return 1 ;; esac
-  if [ "$status_mtime" -gt "$merge_epoch" ]; then
-    return 0
-  elif [ "$status_mtime" -lt "$merge_epoch" ]; then
-    return 1
-  fi
-  if [ "$marker" -nt "$status_file" ]; then
-    return 1
-  fi
-  if [ "$status_file" -nt "$marker" ]; then
-    return 0
-  fi
-  [ ! -e "$state/$id.review-park" ]
+  fm_pr_merge_marker_for_url "$state" "$id" "$pr"
 }
 
 # Shared gate for every automatic cleaner acting on a merged PR.
@@ -417,7 +350,7 @@ fm_merged_cleanup_check() {  # <state> <id> [<liveness>]
   fi
 
   if [ -n "$last" ] && [ -n "$marker" ] \
-     && _fm_status_written_after_merge "$status_file" "$last" "$marker" "$state" "$id"; then
+     && fm_status_written_after_merge "$status_file" "$last" "$marker" "$state" "$id"; then
     after_merge=1
   fi
 
