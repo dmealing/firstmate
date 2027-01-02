@@ -212,6 +212,27 @@ _fm_plan_checks_documents() {  # <id>
   [ -z "$kinds" ] || printf 'it is finished without an approved document (%s), so the Plan does not count it as live; see work-axi document list %s' "$kinds" "$1"
 }
 
+# The key of the Plan item's unanswered approval question, or nothing.
+fm_plan_checks_approval_question() {  # <item-json>
+  jq -r '[.decisions[]? | select(.needs == "approval" and (.state == "open" or .state == "deferred"))
+    | .public_key // .key] | last // empty' <<<"$1" 2>/dev/null
+}
+
+# What the approval of the Plan item <id> still waits for, as one line, or
+# nothing when it waits for none. Only the captain's press on the approval
+# question gives one.
+fm_plan_checks_approval_gap() {  # <id> <item-json>
+  local question
+  question=$(fm_plan_checks_approval_question "$2") || question=
+  if [ -n "$question" ]; then
+    printf "its approval question %s is still open, and only the captain's own press on that question approves it" "$question"
+  elif jq -e '(.item.needs_approval | . == 1 or . == true)
+      and ([.decisions[]? | select(.needs == "approval" and .state == "answered")]
+        | sort_by(.answered_at) | last | .approval) != "approved"' <<<"$2" >/dev/null 2>&1; then
+    printf 'it needs an approval and has none; ask for it with work-axi ask %s --key <new-key> --needs approval --question "<what to approve>"' "$1"
+  fi
+}
+
 # Settle the parked task <id> in the Plan (PARK above). <quiet> sends no notice.
 # Returns 2 when the Plan could not be reached and should be asked again.
 fm_plan_checks_park() {  # <data-dir> <state-dir> <id> [quiet]
@@ -263,7 +284,7 @@ fm_plan_checks_park() {  # <data-dir> <state-dir> <id> [quiet]
 # Pass the worker's answers for the finished task <id> to the Plan. The flags
 # are the ones its backlog row was closed with and supply the evidence.
 fm_plan_checks_finish() {  # <data-dir> <state-dir> <id> [--pr <url>|--report <path>|--note <text>]...
-  local data=$1 state=$2 id=$3 read_rc=0 help open documents='' stage evidence='' number answer text line out reason='' has_not_confirmed=0
+  local data=$1 state=$2 id=$3 read_rc=0 help open documents='' stage evidence='' number answer text line out reason='' has_not_confirmed=0 gap
   local -a args=()
   shift 3
   [ "${FM_BACKLOG_CLOSE_DISCARDED:-0}" != 1 ] || return 0
@@ -322,6 +343,10 @@ fm_plan_checks_finish() {  # <data-dir> <state-dir> <id> [--pr <url>|--report <p
     out=$(fm_run_timed "$FM_PLAN_CHECKS_TIMEOUT" work-axi stage "$id" "$stage" \
       --evidence "$evidence" "${args[@]}" 2>&1) \
       || reason="the Plan refused the finish ($(printf '%s\n' "$out" | sed -n '/[^[:space:]]/{p;q;}' | cut -c1-200))"
+    if [ -n "$reason" ]; then
+      gap=$(fm_plan_checks_approval_gap "$id" "$FM_PLAN_CHECKS_ITEM")
+      reason="$reason${gap:+; $gap}"
+    fi
     # The Plan's own record says what is still open; without it, what was open
     # before the call is.
     if fm_plan_checks_read "$data" "$id"; then
