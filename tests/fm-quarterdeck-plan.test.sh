@@ -1004,84 +1004,71 @@ test_external_hold_without_until_or_dependency_is_refused() {
   pass "external hold without --until and without a waiting task is refused at once naming both ways"
 }
 
-test_real_plan_answered_design_records_approval_only_on_clear_yes() {
-  local home real id out stage approvals
+test_real_plan_answer_never_approves_a_design() {
+  local home real id out queue
   real=$REAL_WORK_AXI
   [ -n "$real" ] || { pass "skip: the real Plan design-approval test needs work-axi"; return 0; }
   home=$(plan_home real-design-approve)
   rm -f "$home/work.sqlite"
   printf '#!/usr/bin/env bash\nexec "%s" "$@"\n' "$real" > "$home/fakebin/work-axi"
   real() { WORK_DB_PATH="$home/work.sqlite" QUARTERDECK_HOME="$home/ledger" "$real" "$@"; }
+  approvals() { real show "$1" --json | jq '[.decisions[] | select(.needs == "approval" and .approval == "approved")] | length'; }
+  stage_of() { real show "$1" --json | jq -r .item.stage; }
   real home add Test --role first_mate --records-path "$home" >/dev/null || fail "no scratch Plan"
   real add initiative i --name I --home Test --asked "test fixture" >/dev/null || fail "no initiative"
   real add epic e --parent i --name E --home Test --asked "test fixture" >/dev/null || fail "no epic"
-  for id in des-yes des-putoff des-question des-no des-unasked des-if des-after des-old; do
+  for id in des-typed des-press des-build des-unasked des-old des-pressed; do
     add_work "$home" "$id"
     real add task "$id" --parent e --type design --name "$id" --home Test --asked "test fixture" >/dev/null || fail "no task $id"
-    real stage "$id" review >/dev/null || fail "stage review $id failed"
+    real stage "$id" "$([ "$id" = des-build ] && echo building || echo review)" >/dev/null || fail "staging $id failed"
     ask_on "$home" "$id" >/dev/null || fail "ask_on $id failed"
-  done
-  for id in des-yes des-putoff des-question des-no des-if des-after; do
-    real ask "$id" --key "$id-ok" --needs approval --home Test --question "Approve $id?" >/dev/null \
+    [ "$id" = des-unasked ] \
+      || real ask "$id" --key "$id-ok" --public-key "fm:test:$id:ok" --needs approval --home Test --question "Approve $id?" >/dev/null \
       || fail "no approval question on $id"
   done
 
-  # Clear approval records the yes on the job in the Plan with the card answer
-  # as source, so the job finishes with no step by hand.
-  in_plan "$home" captain answer des-yes --decision-file "$(answer_file "$home" "Yes.")" --source 'captain chat' --release >/dev/null \
-    || fail "answering des-yes failed"
-  approvals=$(real show des-yes --json | jq -c '[.decisions[] | select(.needs == "approval" and .approval == "approved") | {answer, context}]')
-  jq -e 'length == 1 and .[0].answer == "Yes."' <<<"$approvals" >/dev/null \
-    || fail "clear approval was not recorded on des-yes: $approvals"
-  real stage des-yes accepted --evidence "Card answered" >/dev/null \
-    || fail "des-yes could not be finished in the Plan after approval"
-  stage=$(real show des-yes --json | jq -r .item.stage)
-  assert_equals accepted "$stage" "des-yes did not finish as accepted"
-
-  # A put-off, a question back, a no, a conditional yes, or a yes to a card
-  # that asked for no approval records no approval and keeps the job unfinished.
-  in_plan "$home" captain answer des-putoff --decision-file "$(answer_file "$home" "Not yet, wait until next week")" --source 'captain chat' --release >/dev/null \
-    || fail "answering des-putoff failed"
-  in_plan "$home" captain answer des-question --decision-file "$(answer_file "$home" "What about caching?")" --source 'captain chat' --release >/dev/null \
-    || fail "answering des-question failed"
-  in_plan "$home" captain answer des-no --decision-file "$(answer_file "$home" "No, try another approach")" --source 'captain chat' --release >/dev/null \
-    || fail "answering des-no failed"
-  in_plan "$home" captain answer des-unasked --decision-file "$(answer_file "$home" "Yes")" --source 'captain chat' --release >/dev/null \
-    || fail "answering des-unasked failed"
-  in_plan "$home" captain answer des-if --decision-file "$(answer_file "$home" "Yes, if you add rate limiting")" --source 'captain chat' --release >/dev/null \
-    || fail "answering des-if failed"
-  in_plan "$home" captain answer des-after --decision-file "$(answer_file "$home" "Approved after you fix the empty state")" --source 'captain chat' --release >/dev/null \
-    || fail "answering des-after failed"
-  for id in des-putoff des-question des-no des-unasked des-if des-after; do
-    approvals=$(real show "$id" --json | jq -r '[.decisions[] | select(.needs == "approval" and .approval == "approved")] | length')
-    assert_equals 0 "$approvals" "non-approval answer wrongly recorded approval on $id"
-    ! out=$(real stage "$id" accepted --evidence "Card answered" 2>&1) \
-      || fail "$id finished in the Plan without approval: $out"
-    assert_equals review "$(real show "$id" --json | jq -r .item.stage)" "$id did not stay unfinished in the Plan"
+  # A yes to another card of the task leaves its approval open and names it,
+  # typed through answer or taken in from a keyed channel, at any stage.
+  for id in des-typed des-press des-build; do
+    if [ "$id" = des-press ]; then
+      out=$(printf '%s\tYes\t\trelease\n' "$id" | in_plan "$home" captain answers --any-origin --source 'a captured press') \
+        || fail "the keyed yes on $id failed: $out"
+    else
+      out=$(in_plan "$home" captain answer "$id" --decision-file "$(answer_file "$home" "Yes.")" --source 'captain chat' --release) \
+        || fail "answering $id failed"
+      assert_equals 1 "$(grep -c "fm:test:$id:ok is still open" <<<"$out")" "the yes on $id did not say once that its approval stays open: $out"
+    fi
+    queue=$(cat "$home/state/.wake-queue" 2>/dev/null || true)
+    assert_contains "$queue" "review-open $id: this answer approves nothing; its approval question fm:test:$id:ok is still open" \
+      "the team was not told that the approval of $id stays open"
+    assert_equals 0 "$(approvals "$id")" "a yes to another card approved $id"
+    assert_equals open "$(real show "$id" --json | jq -r '.decisions[] | select(.needs == "approval") | .state')" \
+      "a yes to another card closed the approval question of $id"
   done
-  real ask des-old --key des-old-ok --needs approval --home Test --question "Approve des-old?" >/dev/null \
-    || fail "no approval question on des-old"
-  real answer des-old-ok --home Test --answer "Yes" --approval approved --by human >/dev/null || fail "no older approval"
-  tasks_in "$home" "done" des-old >/dev/null || fail "closing the des-old row failed"
-  in_plan "$home" captain answer des-old --decision-file "$(answer_file "$home" "No, redo it")" --source 'captain chat' >/dev/null \
-    || fail "answering des-old failed"
-  assert_equals review "$(real show des-old --json | jq -r .item.stage)" "a no finished a job with an older approval"
+  assert_equals review "$(stage_of des-typed)" "a yes to another card moved des-typed"
 
-  add_work "$home" des-check
-  real add task des-check --parent e --type design --name des-check --criterion "The page loads" --home Test --asked "test fixture" >/dev/null \
-    || fail "no task des-check"
-  real stage des-check review >/dev/null || fail "stage review des-check failed"
-  ask_on "$home" des-check >/dev/null || fail "ask_on des-check failed"
-  real ask des-check --key des-check-ok --needs approval --home Test --question "Approve des-check?" >/dev/null \
-    || fail "no approval question on des-check"
-  mkdir -p "$home/data/des-check"
-  printf '1\tmet\tloaded it\n' > "$home/data/des-check/checks.tsv"
-  tasks_in "$home" "done" des-check >/dev/null || fail "closing the des-check row failed"
-  in_plan "$home" captain answer des-check --decision-file "$(answer_file "$home" "Yes")" --source 'captain chat' >/dev/null \
-    || fail "answering des-check failed"
-  assert_equals accepted "$(real show des-check --json | jq -r .item.stage)" "an approved job with an answered open check did not finish"
+  # With no approval question at all, the team is told to ask one.
+  out=$(in_plan "$home" captain answer des-unasked --decision-file "$(answer_file "$home" "Yes")" --source 'captain chat' --release) \
+    || fail "answering des-unasked failed"
+  assert_contains "$out" "work-axi ask des-unasked --key <new-key> --needs approval" "the missing approval question is not asked for: $out"
+  assert_not_contains "$out" "work-axi stage des-unasked accepted" "the team is sent to a stage the Plan refuses: $out"
+  assert_equals 0 "$(approvals des-unasked)" "a yes approved a design nobody asked about"
 
-  pass "a clear yes on a design card records Plan approval and lets it finish; anything else records none"
+  # An approval already on record does not turn a yes to another card into a
+  # finish, with every check settled or with one the worker answered.
+  real criterion add des-old "The page loads" >/dev/null || fail "no check on des-old"
+  for id in des-old des-pressed; do
+    tasks_in "$home" "done" "$id" >/dev/null || fail "closing the $id row failed"
+    real answer "$id-ok" --home Test --answer "Yes" --approval approved --by human >/dev/null || fail "no older approval on $id"
+    mkdir -p "$home/data/$id"
+    printf '1\tmet\tloaded it\n' > "$home/data/$id/checks.tsv"
+    out=$(in_plan "$home" captain answer "$id" --decision-file "$(answer_file "$home" "Yes")" --source 'captain chat') \
+      || fail "answering $id failed"
+    assert_equals review "$(stage_of "$id")" "a yes to another card finished $id on an older approval"
+    assert_contains "$out" "approval was already on record before this answer" "the older approval of $id is not named: $out"
+  done
+
+  pass "an answer to a card never approves a design or finishes it, and names the approval that is still open"
 }
 
 test_answered_review_card_prompts_when_still_at_review() {
@@ -1182,6 +1169,6 @@ test_question_with_origin_adds_no_plan_task
 test_sync_refusal_lifts_hold_and_wakes_main_while_exit1_keeps_hold
 test_list_refused_hold_leaves_plan_and_list_unchanged
 test_external_hold_without_until_or_dependency_is_refused
-test_real_plan_answered_design_records_approval_only_on_clear_yes
+test_real_plan_answer_never_approves_a_design
 test_answered_review_card_prompts_when_still_at_review
 require_no_writes_outside_quarterdeck_home

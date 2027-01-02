@@ -2795,25 +2795,18 @@ require_answer_source() {  # <task-id> <source-or-empty>
     || fail "task $1 has an open captain call; pass --source \"<where>\" so the captain's words say where they came from; nothing was changed"
 }
 
-# 0 only when the captain's whole answer is a bare, unconditional yes.
-answer_is_clear_approval() {  # <captain-words>
-  printf '%s' "$1" | tr '\r\n\t' '   ' | tr '[:upper:]' '[:lower:]' \
-    | sed 's/^[[:space:]"'"'"']*//; s/[[:space:]"'"'"'.!,;:]*$//' \
-    | grep -Eqx 'yes|yep|yeah|approved|approve|accept|accepted|lgtm|looks good|sounds good|go ahead|ship it|do it|proceed|confirmed|agreed'
-}
-
-# After a captain answer settles a card, keep the Plan in step:
-# 1. Only for a clear approval: if the Plan item needs approval, is unfinished,
-#    and has an open approval question of its own, answer that question. When
-#    an approval is on record, the backlog row is closed and done_when=accepted,
-#    finish it in the Plan too.
-# 2. If the Plan item is still at stage=review with done_when=accepted, print
-#    one line for the team and queue one check wake so a Quarterdeck press
-#    prompts the asking estate at once.
+# After a captain answer settles a card, tell the team what the Plan still
+# waits for. This path never records an approval and never moves a stage: the
+# answer carries no proof of which card was pressed, and an agent can type one.
+# Only the captain's own press on the approval question approves, and
+# Quarterdeck records that press itself. One line is printed, and one check wake
+# queued so a Quarterdeck press prompts the asking estate at once, when the
+# unfinished Plan item has
+# - an approval question that is not answered yet, or
+# - stage=review with done_when=accepted.
 # A missing or unreadable Plan never blocks or fails the answer.
-sync_plan_after_answer() {  # <task-id> <release-0-or-1>
-  local id=$1 release=$2 plan_label item stage done_when needs_approval has_approval open_checks
-  local words summary qkey clear=0 row_state='' notice
+prompt_plan_after_answer() {  # <task-id>
+  local id=$1 plan_label item stage done_when gap notice
   command -v work-axi >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 0
   plan_label=$(fm_plan_home_label "$FM_HOME" "$DATA" 2>/dev/null) || return 0
   [ -n "$plan_label" ] || return 0
@@ -2821,44 +2814,25 @@ sync_plan_after_answer() {  # <task-id> <release-0-or-1>
   jq -e '.item.level == "task" and .item.closed_as == null' <<<"$item" >/dev/null 2>&1 || return 0
   stage=$(jq -r '.item.stage // ""' <<<"$item")
   done_when=$(jq -r '.item.done_when // ""' <<<"$item")
-  needs_approval=$(jq -r 'if (.item.needs_approval == 1 or .item.needs_approval == true) then "1" else "0" end' <<<"$item")
-  has_approval=$(jq -r 'if any(.decisions[]?; .needs == "approval" and .approval == "approved") then "1" else "0" end' <<<"$item")
-  open_checks=$(jq -r '[.criteria[]? | select(.met_at == null)] | length' <<<"$item")
-  words=$(decision_words_from_text "$DECISION_TEXT")
-  summary=$(decision_summary_from_text "$DECISION_TEXT")
-  ! answer_is_clear_approval "$words" || clear=1
+  case "$stage" in accepted|live) return 0 ;; esac
 
-  if [ "$clear" = 1 ] && [ "$needs_approval" = 1 ] && [ "$stage" != accepted ] && [ "$stage" != live ]; then
-    qkey=$(jq -r '[.decisions[]? | select(.state == "open" and .needs == "approval") | .public_key // .key] | last // empty' <<<"$item")
-    if [ -n "$qkey" ] \
-      && fm_run_timed 10 work-axi answer "$qkey" --home "$plan_label" --answer "$words" --approval approved --by human >/dev/null 2>&1; then
-      has_approval=1
+  if [ -n "$(fm_plan_checks_approval_question "$item")" ]; then
+    notice="this answer approves nothing; $(fm_plan_checks_approval_gap "$id" "$item")"
+  elif [ "$stage" != review ] || [ "$done_when" != accepted ]; then
+    return 0
+  else
+    gap=$(fm_plan_checks_approval_gap "$id" "$item")
+    if [ -n "$gap" ]; then
+      notice="still at review, and this answer approves nothing; $gap; or send it back to building"
+    elif jq -e '.item.needs_approval | . == 1 or . == true' <<<"$item" >/dev/null 2>&1; then
+      notice="still at review; its approval was already on record before this answer; if the work is finished, run work-axi stage $id accepted with that approval as evidence, otherwise send it back to building"
+    else
+      notice="still at review; if this answer accepts it, run work-axi stage $id accepted with the answer as evidence, otherwise ask again or send it back to building"
     fi
   fi
-
-  if [ "$clear" = 1 ] && [ "$has_approval" = 1 ] && [ "$release" = 0 ] && [ "$done_when" = accepted ] \
-    && [ "$stage" != accepted ] && [ "$stage" != live ]; then
-    if task_show "$id"; then
-      row_state=$(show_field "$TASK_SHOW_OUTPUT" state)
-    fi
-    if [ "$row_state" = "done" ]; then
-      if [ "$open_checks" -eq 0 ]; then
-        fm_run_timed 10 work-axi stage "$id" accepted --evidence "Captain approved: $summary" >/dev/null 2>&1 || true
-      else
-        fm_plan_checks_finish "$DATA" "$STATE" "$id" --note "Captain approved: $summary" >/dev/null 2>&1 || true
-      fi
-      if item=$(fm_run_timed 10 work-axi show "$id" --json 2>/dev/null); then
-        stage=$(jq -r '.item.stage // ""' <<<"$item" 2>/dev/null) || :
-      fi
-    fi
-  fi
-
-  if [ "$stage" = review ] && [ "$done_when" = accepted ]; then
-    notice="still at review; if this answer accepts it, run work-axi stage $id accepted with the answer as evidence, otherwise ask again or send it back to building"
-    printf 'plan-review: %s %s\n' "$id" "$notice"
-    if [ -d "$STATE" ] && command -v fm_wake_append >/dev/null 2>&1; then
-      fm_wake_append check "review-open:$id" "check: review-open $id: $notice" >/dev/null 2>&1 || true
-    fi
+  printf 'plan-review: %s %s\n' "$id" "$notice"
+  if [ -d "$STATE" ] && command -v fm_wake_append >/dev/null 2>&1; then
+    fm_wake_append check "review-open:$id" "check: review-open $id: $notice" >/dev/null 2>&1 || true
   fi
 }
 
@@ -2947,7 +2921,7 @@ command_answer() {
     settle_reason="captain answered (repaired${answer_source:+; $answer_source})"
     publish_parent_resolution_then_retire "$id" "$occurrence" "answered (repaired)" "$settle_reason" captain "$settle_decision"
     printf 'repaired: %s\n' "$id"
-    sync_plan_after_answer "$id" 0
+    prompt_plan_after_answer "$id"
     return 0
   fi
 
@@ -2974,7 +2948,7 @@ command_answer() {
       remove_interrupted_answer_stamp "$id"
       publish_parent_resolution_then_retire "$id" $((occurrence - 1)) "$outcome" "$settle_reason" captain "$settle_decision"
       printf '%s: %s\n' "$outcome" "$id"
-      sync_plan_after_answer "$id" "$release"
+      prompt_plan_after_answer "$id"
       return 0
     fi
     write_resolution_record "$id" "$outcome" "$body"
@@ -2988,7 +2962,7 @@ command_answer() {
       || fail "captain-held task $id did not retain its durable resolution record"
     publish_parent_resolution_then_retire "$id" "$occurrence" "$outcome" "$settle_reason" captain "$settle_decision"
     printf '%s: %s\n' "$outcome" "$id"
-    sync_plan_after_answer "$id" "$release"
+    prompt_plan_after_answer "$id"
     return 0
   fi
 

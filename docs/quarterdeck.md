@@ -143,6 +143,9 @@ Without the line nothing in this section happens, and a home without Quarterdeck
   It is never saved as a task.
 - The captain's answer is saved in full, and a supervisor's close is saved as a withdrawal with its reason and decision.
   An answer already in the Plan stands.
+  An answer to a card never approves a design, whatever it says, and never finishes work because an approval is on record.
+  Only the captain's own press on the approval question approves, and Quarterdeck records that press itself.
+  When an approval question of that work is still open, the command names it in one `plan-review` line and one `check: review-open <task>` notification.
 - `pause`, `park` and `bin/fm-tasks-axi.sh hold` save the hold with what ends it: a day, or the captain's own words.
   `bin/fm-tasks-axi.sh unhold` lifts any of them.
   The Plan takes no pause on finished work: the command fails and names what to record instead, and nothing is kept to try again.

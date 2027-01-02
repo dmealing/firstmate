@@ -457,6 +457,7 @@ test_refusal_and_unreadable_plan_never_stop_cleanup() {
     case_dir=$(plan_case "never-stops-$mode" ship)
     answer_all "$case_dir"
     : > "$case_dir/$mode"
+    jq '.item.needs_approval = 1' "$case_dir/item.json" > "$case_dir/item" && mv "$case_dir/item" "$case_dir/item.json"
     in_plan "$case_dir" run_teardown "$case_dir" > "$case_dir/out" 2>&1 \
       || fail "$mode stopped cleanup: $(cat "$case_dir/out")"
     assert_cleaned "$case_dir" "$mode"
@@ -465,6 +466,8 @@ test_refusal_and_unreadable_plan_never_stop_cleanup() {
     [ "$mode" != refuse ] || {
       assert_equals 1 "$(stage_calls "$case_dir")" "a refusal was retried in a loop"
       assert_grep "the Plan says no" "$case_dir/state/.wake-queue" "the notice lost the Plan's reason"
+      assert_grep "work-axi ask task-x1 --key <new-key> --needs approval" "$case_dir/state/.wake-queue" \
+        "the notice does not say how to get the missing approval"
     }
   done
   pass "a refusal or an unreadable Plan never stops cleanup and is told once"
